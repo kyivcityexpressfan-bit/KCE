@@ -60,6 +60,15 @@ const EMPTY_CAPABILITIES: EnvCapabilities = {
 
 const TOKEN_STORAGE_KEY = 'kce_panel_token';
 
+interface TelegramMiniAppWindow extends Window {
+  Telegram?: {
+    WebApp?: {
+      ready?: () => void;
+      expand?: () => void;
+    };
+  };
+}
+
 export default function App() {
   const [backendMode, setBackendMode] = useState<'checking' | 'server' | 'static'>('checking');
   const [authToken, setAuthToken] = useState<string | null>(() => {
@@ -111,6 +120,12 @@ export default function App() {
   );
 
   useEffect(() => {
+    const tgWin = window as TelegramMiniAppWindow;
+    tgWin.Telegram?.WebApp?.ready?.();
+    tgWin.Telegram?.WebApp?.expand?.();
+  }, []);
+
+  useEffect(() => {
     let cancelled = false;
     async function detectBackend() {
       try {
@@ -141,7 +156,7 @@ export default function App() {
       if (cancelled) return;
       setBackendMode('static');
       try {
-        const statusRes = await fetch('./status.json');
+        const statusRes = await fetch(`./status.json?t=${Date.now()}`, { cache: 'no-store' });
         if (statusRes.ok) {
           const st = (await statusRes.json()) as {
             config?: ChannelConfig;
@@ -156,7 +171,7 @@ export default function App() {
             const lastId = st.lastSeenChannelPostIds?.kyiv_city_express ?? null;
             setCapabilities({
               ...EMPTY_CAPABILITIES,
-              botTokenConfigured: true,
+              botTokenConfigured: false,
               botUsername: '@Kyivcityexpressfanbot',
               activeTransports: ['GitHub Actions Bot (30 с)', 'GitHub Pages'],
               channelWebMonitorActive: true,

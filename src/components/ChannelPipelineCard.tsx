@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { ArrowRight, Check, Filter, Pause, Play, Plus } from 'lucide-react';
 import {
   KYIV_CITY_EXPRESS_TRAINS,
@@ -15,9 +15,21 @@ interface ChannelPipelineCardProps {
 
 export function ChannelPipelineCard({ config, onSaveConfig }: ChannelPipelineCardProps) {
   const [draft, setDraft] = useState<ChannelConfig>(config);
+  const [isDirty, setIsDirty] = useState(false);
   const [customTrainsInput, setCustomTrainsInput] = useState('');
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
+
+  useEffect(() => {
+    if (!isDirty && !saving) {
+      setDraft(config);
+    }
+  }, [config, isDirty, saving]);
+
+  function updateDraft(next: ChannelConfig) {
+    setIsDirty(true);
+    setDraft(next);
+  }
 
   const activeTrainList =
     draft.trainFilter.mode === 'whitelist'
@@ -35,6 +47,7 @@ export function ChannelPipelineCard({ config, onSaveConfig }: ChannelPipelineCar
         lastDelayOrStoppageAt: config.lastDelayOrStoppageAt,
         lastOnScheduleSentAt: config.lastOnScheduleSentAt,
       });
+      setIsDirty(false);
       setSavedNotice(true);
       setTimeout(() => setSavedNotice(false), 2500);
     } finally {
@@ -51,6 +64,7 @@ export function ChannelPipelineCard({ config, onSaveConfig }: ChannelPipelineCar
       lastOnScheduleSentAt: config.lastOnScheduleSentAt,
     };
     setDraft(next);
+    setIsDirty(false);
     await onSaveConfig(next);
   }
 
@@ -63,7 +77,7 @@ export function ChannelPipelineCard({ config, onSaveConfig }: ChannelPipelineCar
     } else {
       current.add(norm);
     }
-    setDraft({
+    updateDraft({
       ...draft,
       trainFilter: {
         ...draft.trainFilter,
@@ -82,7 +96,7 @@ export function ChannelPipelineCard({ config, onSaveConfig }: ChannelPipelineCar
 
     const field = draft.trainFilter.mode === 'blacklist' ? 'excludedTrains' : 'allowedTrains';
     const merged = Array.from(new Set([...draft.trainFilter[field], ...items]));
-    setDraft({
+    updateDraft({
       ...draft,
       trainFilter: {
         ...draft.trainFilter,
@@ -97,7 +111,7 @@ export function ChannelPipelineCard({ config, onSaveConfig }: ChannelPipelineCar
     const exists = current.includes(dir);
     const next = exists ? current.filter((d) => d !== dir) : [...current, dir];
     if (next.length === 0) return;
-    setDraft({
+    updateDraft({
       ...draft,
       trainFilter: {
         ...draft.trainFilter,
@@ -168,14 +182,14 @@ export function ChannelPipelineCard({ config, onSaveConfig }: ChannelPipelineCar
             <input
               type="text"
               value={draft.sourceChat}
-              onChange={(e) => setDraft({ ...draft, sourceChat: e.target.value })}
+              onChange={(e) => updateDraft({ ...draft, sourceChat: e.target.value })}
               placeholder="https://t.me/kyiv_city_express або me"
               className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
             />
             <div className="mt-2 flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => setDraft({ ...draft, sourceType: 'personal_chat' })}
+                onClick={() => updateDraft({ ...draft, sourceType: 'personal_chat' })}
                 className={`whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
                   draft.sourceType === 'personal_chat'
                     ? 'bg-slate-900 text-white'
@@ -186,7 +200,7 @@ export function ChannelPipelineCard({ config, onSaveConfig }: ChannelPipelineCar
               </button>
               <button
                 type="button"
-                onClick={() => setDraft({ ...draft, sourceType: 'channel' })}
+                onClick={() => updateDraft({ ...draft, sourceType: 'channel' })}
                 className={`whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
                   draft.sourceType === 'channel'
                     ? 'bg-slate-900 text-white'
@@ -211,7 +225,7 @@ export function ChannelPipelineCard({ config, onSaveConfig }: ChannelPipelineCar
             <input
               type="text"
               value={draft.targetChannel}
-              onChange={(e) => setDraft({ ...draft, targetChannel: e.target.value })}
+              onChange={(e) => updateDraft({ ...draft, targetChannel: e.target.value })}
               placeholder="https://t.me/kyivcityexpress"
               className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
             />
@@ -224,7 +238,7 @@ export function ChannelPipelineCard({ config, onSaveConfig }: ChannelPipelineCar
                   max={120}
                   value={draft.deduplicateMinutes}
                   onChange={(e) =>
-                    setDraft({
+                    updateDraft({
                       ...draft,
                       deduplicateMinutes: Math.max(0, Number(e.target.value) || 0),
                     })
@@ -237,7 +251,7 @@ export function ChannelPipelineCard({ config, onSaveConfig }: ChannelPipelineCar
                 <input
                   type="checkbox"
                   checked={draft.forwardUnmatched}
-                  onChange={(e) => setDraft({ ...draft, forwardUnmatched: e.target.checked })}
+                  onChange={(e) => updateDraft({ ...draft, forwardUnmatched: e.target.checked })}
                   className="h-3.5 w-3.5 rounded border-slate-300 text-blue-600"
                 />
                 <span>Пересилати без збігу правил</span>
@@ -251,7 +265,7 @@ export function ChannelPipelineCard({ config, onSaveConfig }: ChannelPipelineCar
             <input
               type="checkbox"
               checked={draft.onScheduleEnabled}
-              onChange={(e) => setDraft({ ...draft, onScheduleEnabled: e.target.checked })}
+              onChange={(e) => updateDraft({ ...draft, onScheduleEnabled: e.target.checked })}
               className="h-3.5 w-3.5 rounded border-slate-300 text-blue-600"
             />
             <span>Автозвіт «Кільцева за розкладом✅️» за відсутності затримок</span>
@@ -266,7 +280,7 @@ export function ChannelPipelineCard({ config, onSaveConfig }: ChannelPipelineCar
                 max={24}
                 value={draft.onScheduleIntervalHours}
                 onChange={(e) =>
-                  setDraft({
+                  updateDraft({
                     ...draft,
                     onScheduleIntervalHours: Math.max(1, Math.min(24, Number(e.target.value) || 5)),
                   })
@@ -282,7 +296,7 @@ export function ChannelPipelineCard({ config, onSaveConfig }: ChannelPipelineCar
                 max={23}
                 value={draft.onScheduleStartHour}
                 onChange={(e) =>
-                  setDraft({
+                  updateDraft({
                     ...draft,
                     onScheduleStartHour: Math.max(0, Math.min(23, Number(e.target.value) || 6)),
                   })
@@ -296,7 +310,7 @@ export function ChannelPipelineCard({ config, onSaveConfig }: ChannelPipelineCar
                 max={24}
                 value={draft.onScheduleEndHour}
                 onChange={(e) =>
-                  setDraft({
+                  updateDraft({
                     ...draft,
                     onScheduleEndHour: Math.max(1, Math.min(24, Number(e.target.value) || 22)),
                   })
@@ -337,7 +351,7 @@ export function ChannelPipelineCard({ config, onSaveConfig }: ChannelPipelineCar
                 key={m.id}
                 type="button"
                 onClick={() =>
-                  setDraft({
+                  updateDraft({
                     ...draft,
                     trainFilter: { ...draft.trainFilter, mode: m.id },
                   })

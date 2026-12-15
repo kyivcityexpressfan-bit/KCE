@@ -17,6 +17,7 @@ import {
 } from '../src/shared/filterEngine.ts';
 
 interface PersistedState {
+  savedAt?: string;
   config: ChannelConfig;
   rules: FilterRule[];
   logs: RelayLogEntry[];
@@ -62,8 +63,24 @@ const PUBLIC_STATUS_FILE = path.resolve(process.cwd(), 'public', 'status.json');
 const MAX_LOGS = 120;
 const MAX_POST_KEYS = 300;
 
+function resolveWebAppUrl(): string {
+  const explicit = process.env.TELEGRAM_WEBAPP_URL?.trim();
+  if (explicit) {
+    return explicit;
+  }
+  const owner = process.env.GITHUB_REPOSITORY_OWNER?.trim();
+  const repo = process.env.GITHUB_REPO_NAME?.trim();
+  if (owner && repo) {
+    if (repo.toLowerCase() === `${owner.toLowerCase()}.github.io`) {
+      return `https://${owner.toLowerCase()}.github.io/`;
+    }
+    return `https://${owner.toLowerCase()}.github.io/${repo}/`;
+  }
+  return '';
+}
+
 const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN?.trim() || '';
-const WEBAPP_URL = process.env.TELEGRAM_WEBAPP_URL?.trim()?.replace(/\/$/, '') || '';
+const WEBAPP_URL = resolveWebAppUrl();
 const ADMIN_CHAT_ID = process.env.TELEGRAM_ADMIN_CHAT_ID?.trim() || '';
 
 const RUN_DURATION_MS = Math.max(
@@ -88,6 +105,17 @@ function readJsonFile(filePath: string): Partial<PersistedState> | null {
   return null;
 }
 
+function getStateFreshnessScore(parsed: Partial<PersistedState> | null): number {
+  if (!parsed) return 0;
+  const savedMs = parsed.savedAt ? Date.parse(parsed.savedAt) : 0;
+  if (!Number.isNaN(savedMs) && savedMs > 0) return savedMs;
+  const latestLogMs =
+    Array.isArray(parsed.logs) && parsed.logs[0]?.timestamp
+      ? Date.parse(parsed.logs[0].timestamp)
+      : 0;
+  return Number.isNaN(latestLogMs) ? 0 : latestLogMs;
+}
+
 function loadState(): PersistedState {
   const fallback: PersistedState = {
     config: structuredClone(DEFAULT_CONFIG),
@@ -104,7 +132,13 @@ function loadState(): PersistedState {
 
   const mainOffset = typeof mainParsed?.botUpdateOffset === 'number' ? mainParsed.botUpdateOffset : 0;
   const cacheOffset = typeof cacheParsed?.botUpdateOffset === 'number' ? cacheParsed.botUpdateOffset : 0;
-  const newerParsed = cacheOffset > mainOffset && cacheParsed ? cacheParsed : mainParsed || cacheParsed!;
+  const mainScore = getStateFreshnessScore(mainParsed);
+  const cacheScore = getStateFreshnessScore(cacheParsed);
+
+  const useCacheAsNewer =
+    Boolean(cacheParsed) &&
+    (cacheOffset > mainOffset || (cacheOffset === mainOffset && cacheScore >= mainScore));
+  const newerParsed = useCacheAsNewer ? cacheParsed! : mainParsed || cacheParsed!;
 
   const mergedLastSeen: Record<string, number> = { ...(mainParsed?.lastSeenChannelPostIds ?? {}) };
   for (const [ch, id] of Object.entries(cacheParsed?.lastSeenChannelPostIds ?? {})) {
@@ -131,6 +165,7 @@ function loadState(): PersistedState {
     .slice(0, MAX_LOGS);
 
   return {
+    savedAt: newerParsed.savedAt,
     config: {
       ...fallback.config,
       ...(newerParsed.config ?? {}),
@@ -156,6 +191,7 @@ function saveStateFiles(): void {
   if (!fs.existsSync(DATA_DIR)) {
     fs.mkdirSync(DATA_DIR, { recursive: true });
   }
+  state.savedAt = new Date().toISOString();
   const serialized = `${JSON.stringify(state, null, 2)}\n`;
   fs.writeFileSync(CACHE_STATE_FILE, serialized, 'utf8');
 
@@ -168,7 +204,7 @@ function saveStateFiles(): void {
     fs.mkdirSync(publicDir, { recursive: true });
   }
   const sanitizedStatus = {
-    updatedAt: new Date().toISOString(),
+    updatedAt: state.savedAt,
     engine: 'github-actions',
     config: state.config,
     rules: state.rules,
@@ -591,6 +627,29 @@ async function checkWebAppUrlLive(): Promise<boolean> {
       redirect: 'manual',
       signal: AbortSignal.timeout(4000),
     });
+    if (res.status >= 300 && res.status < 400) {
+      const location = res.headers.get('location') || '';
+      if (
+        location.includes('accounts.google.com') ||
+        location.includes('__cookie_check') ||
+        location.includes('aistudio.google.com')
+      ) {
+        cachedWebAppLive = false;
+        return false;
+      }
+      const nextUrl = new URL(location, WEBAPP_URL);
+      if (nextUrl.origin === new URL(WEBAPP_URL).origin) {
+        const res2 = await fetch(nextUrl.toString(), {
+          method: 'GET',
+          redirect: 'manual',
+          signal: AbortSignal.timeout(4000),
+        });
+        cachedWebAppLive = res2.status === 200;
+        return cachedWebAppLive;
+      }
+      cachedWebAppLive = false;
+      return false;
+    }
     cachedWebAppLive = res.status === 200;
     return cachedWebAppLive;
   } catch {

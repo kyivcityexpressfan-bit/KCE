@@ -7,6 +7,7 @@ on:
       - master
     paths-ignore:
       - 'data/bridge-state.json'
+      - 'public/status.json'
   workflow_dispatch:
 
 permissions:
@@ -36,13 +37,42 @@ jobs:
       - name: Install dependencies
         run: npm install --legacy-peer-deps --no-audit --no-fund
 
-      - name: Build static web panel for GitHub Pages
-        env:
-          VITE_BASE_PATH: /${{ github.event.repository.name }}/
-        run: npm run build
-
       - name: Setup Pages
+        id: pages
         uses: actions/configure-pages@v5
+        with:
+          enablement: true
+
+      - name: Sync public status snapshot
+        run: |
+          node -e '
+            const fs = require("fs");
+            if (fs.existsSync("data/bridge-state.json")) {
+              const s = JSON.parse(fs.readFileSync("data/bridge-state.json", "utf8"));
+              const out = {
+                updatedAt: new Date().toISOString(),
+                engine: "github-actions",
+                config: s.config || {},
+                rules: Array.isArray(s.rules) ? s.rules : [],
+                logs: Array.isArray(s.logs) ? s.logs.slice(0, 30) : [],
+                lastSeenChannelPostIds: s.lastSeenChannelPostIds || {}
+              };
+              fs.mkdirSync("public", { recursive: true });
+              fs.writeFileSync("public/status.json", JSON.stringify(out, null, 2) + "\n");
+            }
+          '
+
+      - name: Build static web panel for GitHub Pages
+        run: |
+          BASE="${{ steps.pages.outputs.base_path }}"
+          if [ -z "$BASE" ] || [ "$BASE" = "/" ]; then
+            VITE_BASE_PATH="/"
+          else
+            VITE_BASE_PATH="${BASE%/}/"
+          fi
+          export VITE_BASE_PATH
+          echo "Building with VITE_BASE_PATH=$VITE_BASE_PATH"
+          npm run build
 
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3

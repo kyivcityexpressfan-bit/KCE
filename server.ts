@@ -759,24 +759,52 @@ async function callBotApi(
 
 async function isPublicWebAppLive(url: string | null): Promise<boolean> {
   if (!url) return false;
-  if (url.includes('ais-dev-')) return false;
+  if (url.includes('ais-dev-') || url.includes('ais-pre-')) return false;
   const now = Date.now();
   if (webAppLiveCache.url === url && now - webAppLiveCache.checkedAt < 60000) {
     return webAppLiveCache.ok;
   }
   try {
-    const res = await fetch(`${url}/api/health`, {
+    const res = await fetch(`${url.replace(/\/$/, '')}/api/health`, {
       method: 'GET',
       redirect: 'manual',
       signal: AbortSignal.timeout(3000),
     });
     const contentType = res.headers.get('content-type') || '';
-    if (res.status !== 200 || !contentType.includes('application/json')) {
-      webAppLiveCache = { url, ok: false, checkedAt: now };
-      return false;
+    if (res.status === 200 && contentType.includes('application/json')) {
+      const data = (await res.json().catch(() => null)) as { ok?: boolean } | null;
+      if (data?.ok) {
+        webAppLiveCache = { url, ok: true, checkedAt: now };
+        return true;
+      }
     }
-    const data = (await res.json().catch(() => null)) as { ok?: boolean } | null;
-    const ok = Boolean(data?.ok);
+
+    const pageRes = await fetch(url, {
+      method: 'GET',
+      redirect: 'manual',
+      signal: AbortSignal.timeout(3500),
+    });
+    let finalRes = pageRes;
+    if (pageRes.status >= 300 && pageRes.status < 400) {
+      const location = pageRes.headers.get('location') || '';
+      if (
+        location.includes('accounts.google.com') ||
+        location.includes('__cookie_check') ||
+        location.includes('aistudio.google.com')
+      ) {
+        webAppLiveCache = { url, ok: false, checkedAt: now };
+        return false;
+      }
+      const nextUrl = new URL(location, url);
+      if (nextUrl.origin === new URL(url).origin) {
+        finalRes = await fetch(nextUrl.toString(), {
+          method: 'GET',
+          redirect: 'manual',
+          signal: AbortSignal.timeout(3500),
+        });
+      }
+    }
+    const ok = finalRes.status === 200;
     webAppLiveCache = { url, ok, checkedAt: now };
     return ok;
   } catch {

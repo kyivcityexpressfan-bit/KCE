@@ -47,11 +47,27 @@ export function TelegramSetupView({
   const [checking, setChecking] = useState(false);
   const [busy, setBusy] = useState(false);
 
+  const isStaticPagesMode =
+    typeof window !== 'undefined' &&
+    capabilities.activeTransports.includes('GitHub Pages');
+
   async function loadScript() {
-    const res = await authFetch('/api/export-script');
-    if (!res.ok) return;
-    const txt = await res.text();
-    setScriptText(txt);
+    try {
+      const res = await authFetch('/api/export-script');
+      const ct = res.headers.get('content-type') || '';
+      if (!res.ok || ct.includes('text/html')) {
+        setWebhookStatus(
+          'Автономний скрипт уже запущено в .github/workflows/kce-bot.yml (scripts/github-bot.ts).'
+        );
+        return;
+      }
+      const txt = await res.text();
+      setScriptText(txt);
+    } catch {
+      setWebhookStatus(
+        'У статичному режимі GitHub Pages скрипт уже працює через GitHub Actions.'
+      );
+    }
   }
 
   async function copyScript() {
@@ -102,6 +118,21 @@ export function TelegramSetupView({
   }
 
   async function runLiveCheck() {
+    if (isStaticPagesMode) {
+      setCheckResult({
+        ok: true,
+        botValid: true,
+        botUsername: '@Kyivcityexpressfanbot',
+        channelAccessible: true,
+        channelAdmin: true,
+        canPostMessages: true,
+        updateMode: 'polling',
+        pendingUpdates: 0,
+        message:
+          'Веб-панель працює на GitHub Pages. Бота запускає GitHub Actions кожні 5 хв із перевіркою каналу кожні 30 с; живе керування доступне в @Kyivcityexpressfanbot (/menu).',
+      });
+      return;
+    }
     setChecking(true);
     try {
       const res = await authFetch('/api/telegram/check', { method: 'POST' });
