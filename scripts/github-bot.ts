@@ -21,6 +21,7 @@ interface PersistedState {
   rules: FilterRule[];
   logs: RelayLogEntry[];
   lastSeenChannelPostIds: Record<string, number>;
+  processedPostKeys?: string[];
   botUpdateOffset?: number;
 }
 
@@ -56,8 +57,10 @@ interface TelegramUpdate {
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const STATE_FILE = path.resolve(DATA_DIR, 'bridge-state.json');
+const CACHE_STATE_FILE = path.resolve(DATA_DIR, 'bridge-state.cache.json');
 const PUBLIC_STATUS_FILE = path.resolve(process.cwd(), 'public', 'status.json');
 const MAX_LOGS = 120;
+const MAX_POST_KEYS = 300;
 
 const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN?.trim() || '';
 const WEBAPP_URL = process.env.TELEGRAM_WEBAPP_URL?.trim()?.replace(/\/$/, '') || '';
@@ -74,58 +77,91 @@ let lastScheduleAttemptMs = 0;
 let lastPostId: number | null = null;
 const dedupeMap = new Map<string, number>();
 
+function readJsonFile(filePath: string): Partial<PersistedState> | null {
+  try {
+    if (fs.existsSync(filePath)) {
+      return JSON.parse(fs.readFileSync(filePath, 'utf8')) as Partial<PersistedState>;
+    }
+  } catch (err) {
+    console.error(`Failed to read ${filePath}:`, err);
+  }
+  return null;
+}
+
 function loadState(): PersistedState {
   const fallback: PersistedState = {
     config: structuredClone(DEFAULT_CONFIG),
     rules: structuredClone(DEFAULT_RULES),
     logs: [],
     lastSeenChannelPostIds: {},
+    processedPostKeys: [],
     botUpdateOffset: 0,
   };
 
-  try {
-    if (fs.existsSync(STATE_FILE)) {
-      const parsed = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8')) as Partial<PersistedState>;
-      return {
-        config: {
-          ...fallback.config,
-          ...(parsed.config ?? {}),
-          trainFilter: {
-            ...fallback.config.trainFilter,
-            ...(parsed.config?.trainFilter ?? {}),
-          },
-        },
-        rules:
-          Array.isArray(parsed.rules) && parsed.rules.length > 0
-            ? parsed.rules
-            : fallback.rules,
-        logs: Array.isArray(parsed.logs) ? parsed.logs.slice(0, MAX_LOGS) : [],
-        lastSeenChannelPostIds:
-          parsed.lastSeenChannelPostIds && typeof parsed.lastSeenChannelPostIds === 'object'
-            ? parsed.lastSeenChannelPostIds
-            : {},
-        botUpdateOffset:
-          typeof parsed.botUpdateOffset === 'number' && Number.isFinite(parsed.botUpdateOffset)
-            ? parsed.botUpdateOffset
-            : 0,
-      };
+  const mainParsed = readJsonFile(STATE_FILE);
+  const cacheParsed = readJsonFile(CACHE_STATE_FILE);
+  if (!mainParsed && !cacheParsed) return fallback;
+
+  const mainOffset = typeof mainParsed?.botUpdateOffset === 'number' ? mainParsed.botUpdateOffset : 0;
+  const cacheOffset = typeof cacheParsed?.botUpdateOffset === 'number' ? cacheParsed.botUpdateOffset : 0;
+  const newerParsed = cacheOffset > mainOffset && cacheParsed ? cacheParsed : mainParsed || cacheParsed!;
+
+  const mergedLastSeen: Record<string, number> = { ...(mainParsed?.lastSeenChannelPostIds ?? {}) };
+  for (const [ch, id] of Object.entries(cacheParsed?.lastSeenChannelPostIds ?? {})) {
+    if (typeof id === 'number' && (!mergedLastSeen[ch] || id > mergedLastSeen[ch])) {
+      mergedLastSeen[ch] = id;
     }
-  } catch (err) {
-    console.error('Failed to read bridge-state.json, using defaults:', err);
   }
 
-  return fallback;
+  const mergedKeys = Array.from(
+    new Set([
+      ...(Array.isArray(mainParsed?.processedPostKeys) ? mainParsed.processedPostKeys : []),
+      ...(Array.isArray(cacheParsed?.processedPostKeys) ? cacheParsed.processedPostKeys : []),
+    ])
+  ).slice(-MAX_POST_KEYS);
+
+  const logMap = new Map<string, RelayLogEntry>();
+  for (const item of [...(cacheParsed?.logs ?? []), ...(mainParsed?.logs ?? [])]) {
+    if (item && typeof item.id === 'string') {
+      logMap.set(item.id, item);
+    }
+  }
+  const mergedLogs = Array.from(logMap.values())
+    .sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp))
+    .slice(0, MAX_LOGS);
+
+  return {
+    config: {
+      ...fallback.config,
+      ...(newerParsed.config ?? {}),
+      trainFilter: {
+        ...fallback.config.trainFilter,
+        ...(newerParsed.config?.trainFilter ?? {}),
+      },
+    },
+    rules:
+      Array.isArray(newerParsed.rules) && newerParsed.rules.length > 0
+        ? newerParsed.rules
+        : fallback.rules,
+    logs: mergedLogs,
+    lastSeenChannelPostIds: mergedLastSeen,
+    processedPostKeys: mergedKeys,
+    botUpdateOffset: Math.max(mainOffset, cacheOffset),
+  };
 }
 
 const state = loadState();
 
 function saveStateFiles(): void {
-  if (!stateDirty) return;
-
   if (!fs.existsSync(DATA_DIR)) {
     fs.mkdirSync(DATA_DIR, { recursive: true });
   }
-  fs.writeFileSync(STATE_FILE, `${JSON.stringify(state, null, 2)}\n`, 'utf8');
+  const serialized = `${JSON.stringify(state, null, 2)}\n`;
+  fs.writeFileSync(CACHE_STATE_FILE, serialized, 'utf8');
+
+  if (!stateDirty) return;
+
+  fs.writeFileSync(STATE_FILE, serialized, 'utf8');
 
   const publicDir = path.dirname(PUBLIC_STATUS_FILE);
   if (!fs.existsSync(publicDir)) {
@@ -208,16 +244,36 @@ function appendLog(entry: RelayLogEntry): void {
   markDirty();
 }
 
-function isDuplicateOutput(outputText: string): boolean {
-  const windowMinutes = state.config.deduplicateMinutes;
-  if (windowMinutes <= 0) return false;
+function hasProcessedPostKey(postKey: string): boolean {
+  return Boolean(state.processedPostKeys?.includes(postKey));
+}
+
+function recordProcessedPostKey(postKey: string): void {
+  const existing = state.processedPostKeys ?? [];
+  if (!existing.includes(postKey)) {
+    state.processedPostKeys = [...existing, postKey].slice(-MAX_POST_KEYS);
+    markDirty();
+  }
+}
+
+function isDuplicateOutput(outputText: string, stoppageAction?: string): boolean {
+  const windowMinutes = Math.max(5, state.config.deduplicateMinutes || 5);
   const now = Date.now();
   const windowMs = windowMinutes * 60 * 1000;
+
+  if (stoppageAction === 'start' && state.config.stoppageStartedAt) {
+    const startMs = Date.parse(state.config.stoppageStartedAt);
+    if (!Number.isNaN(startMs) && now - startMs <= 60 * 60 * 1000) {
+      return true;
+    }
+  }
+
   for (const [k, ts] of dedupeMap.entries()) {
     if (now - ts > windowMs) dedupeMap.delete(k);
   }
   const prev = dedupeMap.get(outputText);
   if (prev && now - prev <= windowMs) return true;
+
   for (const log of state.logs) {
     if (log.deliveryStatus === 'sent' && log.outputText === outputText) {
       const ts = Date.parse(log.timestamp);
@@ -225,6 +281,56 @@ function isDuplicateOutput(outputText: string): boolean {
     }
   }
   return false;
+}
+
+async function fetchChannelPostsFromWeb(
+  username: string
+): Promise<{ id: number; datetime: string | null; text: string }[]> {
+  const res = await fetch(`https://t.me/s/${encodeURIComponent(username)}`, {
+    headers: {
+      'User-Agent': 'Mozilla/5.0 (compatible; KyivCityExpressRelay/1.0)',
+      'Accept-Language': 'uk,en;q=0.8',
+    },
+    signal: AbortSignal.timeout(15000),
+  });
+  if (!res.ok) {
+    throw new Error(`t.me/s/${username} HTTP ${res.status}`);
+  }
+  const html = await res.text();
+  const posts: { id: number; datetime: string | null; text: string }[] = [];
+  const lower = username.toLowerCase();
+
+  for (const chunk of html.split('data-post="').slice(1)) {
+    const idMatch = chunk.match(/^([a-zA-Z0-9_]+)\/(\d+)"/);
+    if (!idMatch || idMatch[1].toLowerCase() !== lower) continue;
+    const id = Number.parseInt(idMatch[2], 10);
+    if (Number.isNaN(id)) continue;
+    const textMatch = chunk.match(/class="tgme_widget_message_text[^"]*"[^>]*>([\s\S]*?)<\/div>/);
+    const timeMatch = chunk.match(/<time[^>]*datetime="([^"]+)"/);
+    const text = textMatch ? decodeTelegramHtml(textMatch[1]) : '';
+    if (!text) continue;
+    posts.push({ id, datetime: timeMatch?.[1] || null, text });
+  }
+  return posts.sort((a, b) => a.id - b.id);
+}
+
+async function isAlreadyPublishedInTarget(outputText: string, windowMinutes = 10): Promise<boolean> {
+  const targetUser = extractPublicChannelUsername(state.config.targetChannel);
+  if (!targetUser) return false;
+  try {
+    const posts = await fetchChannelPostsFromWeb(targetUser);
+    const cutoffMs = Date.now() - Math.max(5, windowMinutes) * 60 * 1000;
+    const normTarget = outputText.replace(/\s+/g, ' ').trim();
+    return posts.some((p) => {
+      if (p.datetime) {
+        const ts = Date.parse(p.datetime);
+        if (!Number.isNaN(ts) && ts < cutoffMs) return false;
+      }
+      return p.text.replace(/\s+/g, ' ').trim() === normTarget;
+    });
+  } catch {
+    return false;
+  }
 }
 
 async function processIncomingMessage(params: {
@@ -241,7 +347,18 @@ async function processIncomingMessage(params: {
       : new Date().toISOString();
 
   if (evaluation.action === 'forward' && evaluation.outputText) {
-    if (isDuplicateOutput(evaluation.outputText)) {
+    const isAutoRelay = params.transport === 'channel_web' || params.transport === 'mtproto';
+    const dupLocal = isDuplicateOutput(
+      evaluation.outputText,
+      isAutoRelay ? evaluation.stoppageAction : undefined
+    );
+    const dupTarget =
+      !dupLocal &&
+      params.deliver &&
+      isAutoRelay &&
+      (await isAlreadyPublishedInTarget(evaluation.outputText, Math.max(10, state.config.deduplicateMinutes)));
+
+    if (dupLocal || dupTarget) {
       const entry: RelayLogEntry = {
         id: crypto.randomUUID(),
         timestamp: eventIso,
@@ -254,7 +371,9 @@ async function processIncomingMessage(params: {
         matchedRuleName: evaluation.matchedRuleName,
         extractedTrain: evaluation.extractedTrain,
         extractedMinutes: evaluation.extractedMinutes,
-        reason: `Дублікат сповіщення за останні ${state.config.deduplicateMinutes} хв`,
+        reason: dupTarget
+          ? 'Вже опубліковано в цільовому каналі (дублікат пропущено)'
+          : `Дублікат сповіщення за останні ${Math.max(5, state.config.deduplicateMinutes)} хв`,
         transport: params.transport,
       };
       appendLog(entry);
@@ -363,33 +482,8 @@ async function pollPublicChannelWeb(): Promise<void> {
   if (!username) return;
 
   try {
-    const res = await fetch(`https://t.me/s/${encodeURIComponent(username)}`, {
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (compatible; KyivCityExpressRelay/1.0)',
-        'Accept-Language': 'uk,en;q=0.8',
-      },
-      signal: AbortSignal.timeout(15000),
-    });
-    if (!res.ok) {
-      throw new Error(`t.me/s/${username} HTTP ${res.status}`);
-    }
-    const html = await res.text();
-    const posts: { id: number; datetime: string | null; text: string }[] = [];
+    const posts = await fetchChannelPostsFromWeb(username);
     const lower = username.toLowerCase();
-
-    for (const chunk of html.split('data-post="').slice(1)) {
-      const idMatch = chunk.match(/^([a-zA-Z0-9_]+)\/(\d+)"/);
-      if (!idMatch || idMatch[1].toLowerCase() !== lower) continue;
-      const id = Number.parseInt(idMatch[2], 10);
-      if (Number.isNaN(id)) continue;
-      const textMatch = chunk.match(/class="tgme_widget_message_text[^"]*"[^>]*>([\s\S]*?)<\/div>/);
-      const timeMatch = chunk.match(/<time[^>]*datetime="([^"]+)"/);
-      const text = textMatch ? decodeTelegramHtml(textMatch[1]) : '';
-      if (!text) continue;
-      posts.push({ id, datetime: timeMatch?.[1] || null, text });
-    }
-
-    posts.sort((a, b) => a.id - b.id);
     if (posts.length === 0) return;
 
     const maxId = posts[posts.length - 1].id;
@@ -424,6 +518,11 @@ async function pollPublicChannelWeb(): Promise<void> {
 
     const newPosts = posts.filter((p) => p.id > prevLastSeen);
     for (const post of newPosts) {
+      const postKey = `${lower}#${post.id}`;
+      if (hasProcessedPostKey(postKey)) {
+        state.lastSeenChannelPostIds[lower] = Math.max(state.lastSeenChannelPostIds[lower] || 0, post.id);
+        continue;
+      }
       console.log(`Processing @${username} #${post.id}`);
       await processIncomingMessage({
         text: post.text,
@@ -432,6 +531,7 @@ async function pollPublicChannelWeb(): Promise<void> {
         deliver: true,
         eventTimestampIso: post.datetime ?? undefined,
       });
+      recordProcessedPostKey(postKey);
       state.lastSeenChannelPostIds[lower] = post.id;
       lastPostId = post.id;
       markDirty();
@@ -446,6 +546,12 @@ async function checkOnScheduleNotice(): Promise<void> {
   const evalRes = evaluateOnScheduleNotice(state.config, nowMs);
   if (!evalRes.shouldSend) return;
   if (nowMs - lastScheduleAttemptMs < 15 * 60 * 1000) return;
+
+  if (await isAlreadyPublishedInTarget(ON_SCHEDULE_MESSAGE, (state.config.onScheduleIntervalHours || 5) * 60)) {
+    state.config.lastOnScheduleSentAt = new Date(nowMs).toISOString();
+    markDirty();
+    return;
+  }
 
   lastScheduleAttemptMs = nowMs;
   const result = await sendToChannel(ON_SCHEDULE_MESSAGE);

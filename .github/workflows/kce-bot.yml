@@ -22,6 +22,14 @@ jobs:
         with:
           fetch-depth: 1
 
+      - name: Restore deduplication state cache
+        uses: actions/cache@v4
+        with:
+          path: data/bridge-state.cache.json
+          key: kce-bot-state-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            kce-bot-state-
+
       - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
@@ -35,7 +43,7 @@ jobs:
           GITHUB_RUN_DURATION_MS: '255000'
         run: node scripts/github-bot.ts
 
-      - name: Persist bot state if changed
+      - name: Persist bot state to repository if permitted
         run: |
           if [ -n "$(git status --porcelain data/bridge-state.json public/status.json)" ]; then
             git config user.name "github-actions[bot]"
@@ -43,5 +51,5 @@ jobs:
             git add data/bridge-state.json public/status.json
             git commit -m "chore(bot): sync relay state [skip ci]"
             git pull --rebase --autostash origin "${GITHUB_REF_NAME}" || true
-            git push
+            git push || echo "Note: git push skipped (state preserved in Actions cache)."
           fi

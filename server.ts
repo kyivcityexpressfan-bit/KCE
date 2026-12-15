@@ -29,11 +29,13 @@ interface PersistedState {
   rules: FilterRule[];
   logs: RelayLogEntry[];
   lastSeenChannelPostIds: Record<string, number>;
+  processedPostKeys?: string[];
 }
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const STATE_FILE = path.resolve(DATA_DIR, 'bridge-state.json');
 const MAX_LOGS = 120;
+const MAX_POST_KEYS = 300;
 
 const dedupeMap = new Map<string, number>();
 
@@ -108,6 +110,9 @@ function loadInitialState(): PersistedState {
           parsed.lastSeenChannelPostIds && typeof parsed.lastSeenChannelPostIds === 'object'
             ? parsed.lastSeenChannelPostIds
             : {},
+        processedPostKeys: Array.isArray(parsed.processedPostKeys)
+          ? parsed.processedPostKeys.filter((k): k is string => typeof k === 'string').slice(-MAX_POST_KEYS)
+          : [],
       };
     }
   } catch (err) {
@@ -119,6 +124,7 @@ function loadInitialState(): PersistedState {
     rules: structuredClone(DEFAULT_RULES),
     logs: [],
     lastSeenChannelPostIds: {},
+    processedPostKeys: [],
   };
 }
 
@@ -298,12 +304,28 @@ async function dispatchToTargetChannel(
   return { status: 'error', error: 'Немає активного Telegram транспорту' };
 }
 
-function isDuplicateOutput(outputText: string): boolean {
-  const windowMinutes = state.config.deduplicateMinutes;
-  if (windowMinutes <= 0) return false;
+function hasProcessedPostKey(postKey: string): boolean {
+  return Boolean(state.processedPostKeys?.includes(postKey));
+}
 
+function recordProcessedPostKey(postKey: string): void {
+  const existing = state.processedPostKeys ?? [];
+  if (!existing.includes(postKey)) {
+    state.processedPostKeys = [...existing, postKey].slice(-MAX_POST_KEYS);
+  }
+}
+
+function isDuplicateOutput(outputText: string, stoppageAction?: string): boolean {
+  const windowMinutes = Math.max(5, state.config.deduplicateMinutes || 5);
   const now = Date.now();
   const windowMs = windowMinutes * 60 * 1000;
+
+  if (stoppageAction === 'start' && state.config.stoppageStartedAt) {
+    const startMs = Date.parse(state.config.stoppageStartedAt);
+    if (!Number.isNaN(startMs) && now - startMs <= 60 * 60 * 1000) {
+      return true;
+    }
+  }
 
   for (const [key, ts] of dedupeMap.entries()) {
     if (now - ts > windowMs) {
@@ -315,12 +337,39 @@ function isDuplicateOutput(outputText: string): boolean {
   if (lastSent && now - lastSent <= windowMs) {
     return true;
   }
+
+  for (const entry of state.logs) {
+    if (entry.deliveryStatus === 'sent' && entry.outputText === outputText) {
+      const ts = Date.parse(entry.timestamp);
+      if (!Number.isNaN(ts) && now - ts <= windowMs) {
+        return true;
+      }
+    }
+  }
+
   return false;
 }
 
 function markDelivered(outputText: string): void {
-  if (state.config.deduplicateMinutes > 0) {
-    dedupeMap.set(outputText, Date.now());
+  dedupeMap.set(outputText, Date.now());
+}
+
+async function isRecentlyPublishedInTarget(outputText: string, windowMinutes = 10): Promise<boolean> {
+  const targetUser = extractPublicChannelUsername(state.config.targetChannel);
+  if (!targetUser) return false;
+  try {
+    const posts = await fetchPublicChannelPosts(targetUser);
+    const cutoffMs = Date.now() - Math.max(5, windowMinutes) * 60 * 1000;
+    const normTarget = outputText.replace(/\s+/g, ' ').trim();
+    return posts.some((p) => {
+      if (p.datetime) {
+        const ts = Date.parse(p.datetime);
+        if (!Number.isNaN(ts) && ts < cutoffMs) return false;
+      }
+      return p.text.replace(/\s+/g, ' ').trim() === normTarget;
+    });
+  } catch {
+    return false;
   }
 }
 
@@ -338,13 +387,26 @@ async function processIncomingMessage(params: {
       : new Date().toISOString();
 
   if (evaluation.action === 'forward' && evaluation.outputText) {
-    if (isDuplicateOutput(evaluation.outputText)) {
+    const isAutoRelay = params.transport === 'channel_web' || params.transport === 'mtproto';
+    const dupLocal = isDuplicateOutput(
+      evaluation.outputText,
+      isAutoRelay ? evaluation.stoppageAction : undefined
+    );
+    const dupTarget =
+      !dupLocal &&
+      params.deliver &&
+      isAutoRelay &&
+      (await isRecentlyPublishedInTarget(evaluation.outputText, Math.max(10, state.config.deduplicateMinutes)));
+
+    if (dupLocal || dupTarget) {
       const dedupeEval = {
         ...evaluation,
         matched: false,
         action: 'filtered_out' as const,
         outputText: null,
-        reason: `Дублікат сповіщення за останні ${state.config.deduplicateMinutes} хв (пропущено)`,
+        reason: dupTarget
+          ? 'Вже опубліковано в цільовому каналі іншим екземпляром (пропущено)'
+          : `Дублікат сповіщення за останні ${Math.max(5, state.config.deduplicateMinutes)} хв (пропущено)`,
       };
       const logEntry: RelayLogEntry = {
         id: crypto.randomUUID(),
@@ -1868,6 +1930,11 @@ async function pollPublicChannelWeb(): Promise<void> {
         } else {
           const newPosts = posts.filter((p) => p.id > lastSeen);
           for (const post of newPosts) {
+            const postKey = `${key}#${post.id}`;
+            if (hasProcessedPostKey(postKey)) {
+              state.lastSeenChannelPostIds[key] = Math.max(state.lastSeenChannelPostIds[key] || 0, post.id);
+              continue;
+            }
             await processIncomingMessage({
               text: post.text,
               sourceLabel: `@${username} (#${post.id})`,
@@ -1875,6 +1942,7 @@ async function pollPublicChannelWeb(): Promise<void> {
               deliver: true,
               eventTimestampIso: post.datetime ?? undefined,
             });
+            recordProcessedPostKey(postKey);
             state.lastSeenChannelPostIds[key] = post.id;
             capabilities.channelWebLastPostId = post.id;
             persistState();
@@ -1904,6 +1972,12 @@ async function checkOnScheduleNotice(): Promise<void> {
   if (nowMs - lastScheduleAttemptMs < 15 * 60 * 1000) return;
 
   if (!capabilities.botTokenConfigured && !capabilities.mtprotoConnected) {
+    return;
+  }
+
+  if (await isRecentlyPublishedInTarget(ON_SCHEDULE_MESSAGE, (state.config.onScheduleIntervalHours || 5) * 60)) {
+    state.config.lastOnScheduleSentAt = new Date(nowMs).toISOString();
+    persistState();
     return;
   }
 
