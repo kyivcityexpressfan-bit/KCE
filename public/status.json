@@ -1,0 +1,32 @@
+{
+  "updatedAt": "2026-12-15T20:12:46.149Z",
+  "engine": "github-actions",
+  "config": {
+    "sourceChat": "https://t.me/kyiv_city_express",
+    "sourceLabel": "Особистий чат / t.me/kyiv_city_express",
+    "sourceType": "channel",
+    "targetChannel": "https://t.me/kyivcityexpress",
+    "targetLabel": "Публічний канал @kyivcityexpress",
+    "relayEnabled": true,
+    "deduplicateMinutes": 5,
+    "forwardUnmatched": false,
+    "stoppageStartedAt": null,
+    "onScheduleEnabled": true,
+    "onScheduleIntervalHours": 5,
+    "onScheduleStartHour": 6,
+    "onScheduleEndHour": 22,
+    "lastDelayOrStoppageAt": "2026-12-15T20:11:52+00:00",
+    "lastOnScheduleSentAt": null,
+    "trainFilter": {
+      "mode": "all",
+      "allowedTrains": ["Б10", "Б12", "А10"],
+      "excludedTrains": [],
+      "allowedDirections": ["Б", "А"]
+    }
+  },
+  "rules": [],
+  "logs": [],
+  "lastSeenChannelPostIds": {
+    "kyiv_city_express": 2232
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Kyiv City Express Relay",
+  "description": "Інтеграція пересилання та фільтрації повідомлень про затримки поїздів Київської міської електрички між Telegram-чатами й каналами.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
