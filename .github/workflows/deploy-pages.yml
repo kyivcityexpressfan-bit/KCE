@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
   pages: write
   id-token: write
 
@@ -39,9 +39,8 @@ jobs:
 
       - name: Setup Pages
         id: pages
+        continue-on-error: true
         uses: actions/configure-pages@v5
-        with:
-          enablement: true
 
       - name: Sync public status snapshot
         run: |
@@ -65,7 +64,15 @@ jobs:
       - name: Build static web panel for GitHub Pages
         run: |
           BASE="${{ steps.pages.outputs.base_path }}"
-          if [ -z "$BASE" ] || [ "$BASE" = "/" ]; then
+          if [ -z "$BASE" ]; then
+            OWNER_LOWER="$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')"
+            REPO_LOWER="$(echo "${{ github.event.repository.name }}" | tr '[:upper:]' '[:lower:]')"
+            if [ "$REPO_LOWER" = "${OWNER_LOWER}.github.io" ]; then
+              VITE_BASE_PATH="/"
+            else
+              VITE_BASE_PATH="/${{ github.event.repository.name }}/"
+            fi
+          elif [ "$BASE" = "/" ]; then
             VITE_BASE_PATH="/"
           else
             VITE_BASE_PATH="${BASE%/}/"
@@ -75,10 +82,23 @@ jobs:
           npm run build
 
       - name: Upload artifact
+        if: steps.pages.outcome == 'success'
         uses: actions/upload-pages-artifact@v3
         with:
           path: ./dist
 
       - name: Deploy to GitHub Pages
+        if: steps.pages.outcome == 'success'
         id: deployment
         uses: actions/deploy-pages@v4
+
+      - name: Fallback instructions if GitHub Pages is not enabled yet
+        if: steps.pages.outcome != 'success'
+        run: |
+          echo "::error::GitHub Pages is not enabled for this repository yet (or the repository is Private on GitHub Free)."
+          echo "Fix in GitHub web UI (takes 10 seconds):"
+          echo "1. Open Repository -> Settings -> General -> Danger Zone and make sure Visibility is Public (GitHub Free does not allow Pages on Private repos)."
+          echo "2. Open Repository -> Settings -> Pages -> Build and deployment -> Source and select 'GitHub Actions'."
+          echo "3. Open Repository -> Settings -> Actions -> General -> Workflow permissions and select 'Read and write permissions'."
+          echo "4. Re-run this workflow."
+          exit 1
