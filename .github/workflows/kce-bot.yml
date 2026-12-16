@@ -39,8 +39,7 @@ jobs:
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_WEBAPP_URL: ${{ secrets.TELEGRAM_WEBAPP_URL }}
-          GITHUB_REPOSITORY_OWNER: ${{ github.repository_owner }}
-          GITHUB_REPO_NAME: ${{ github.event.repository.name }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
           TELEGRAM_ADMIN_CHAT_ID: ${{ secrets.TELEGRAM_ADMIN_CHAT_ID }}
           GITHUB_RUN_DURATION_MS: '255000'
         run: node scripts/github-bot.ts
@@ -52,6 +51,10 @@ jobs:
             git config user.email "github-actions[bot]@users.noreply.github.com"
             git add data/bridge-state.json public/status.json
             git commit -m "chore(bot): sync relay state [skip ci]"
-            git pull --rebase --autostash -X ours origin "${GITHUB_REF_NAME}" || git rebase --abort || true
-            git push || echo "Note: git push skipped (state preserved in Actions cache)."
+            if git pull --rebase --autostash origin "${GITHUB_REF_NAME}"; then
+              git push || echo "Note: git push skipped (state preserved in Actions cache)."
+            else
+              git rebase --abort || true
+              echo "Note: rebase conflict skipped (state preserved in Actions cache)."
+            fi
           fi

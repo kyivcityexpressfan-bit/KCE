@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
   pages: write
   id-token: write
 
@@ -37,9 +37,67 @@ jobs:
       - name: Install dependencies
         run: npm install --legacy-peer-deps --no-audit --no-fund
 
+      - name: Verify GitHub Pages is enabled
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          node -e '
+            const https = require("https");
+            const repo = process.env.GITHUB_REPOSITORY;
+            const token = process.env.GH_TOKEN;
+            function api(method, path, body) {
+              return new Promise((resolve, reject) => {
+                const data = body ? JSON.stringify(body) : null;
+                const req = https.request({
+                  hostname: "api.github.com",
+                  path,
+                  method,
+                  headers: {
+                    "User-Agent": "kce-pages-check",
+                    "Accept": "application/vnd.github+json",
+                    "Authorization": "Bearer " + token,
+                    ...(data ? { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(data) } : {})
+                  }
+                }, (res) => {
+                  let raw = "";
+                  res.on("data", (c) => raw += c);
+                  res.on("end", () => {
+                    let json = {};
+                    try { json = JSON.parse(raw || "{}"); } catch {}
+                    resolve({ status: res.statusCode, json });
+                  });
+                });
+                req.on("error", reject);
+                if (data) req.write(data);
+                req.end();
+              });
+            }
+            (async () => {
+              const r = await api("GET", "/repos/" + repo);
+              const p = await api("GET", "/repos/" + repo + "/pages");
+              if (p.status === 200) {
+                console.log("GitHub Pages active:", p.json.html_url || "OK", "build_type:", p.json.build_type);
+                return;
+              }
+              if (r.json && r.json.private) {
+                console.log("::error::Repository is Private. Free GitHub Pages only works on Public repositories (Settings -> General -> Danger Zone -> Change visibility -> Public).");
+                process.exit(1);
+              }
+              const create = await api("POST", "/repos/" + repo + "/pages", { build_type: "workflow" });
+              if (create.status === 201 || create.status === 200) {
+                console.log("GitHub Pages enabled automatically:", create.json.html_url || "OK");
+                return;
+              }
+              console.log("::error::GitHub Pages is not enabled yet. Open Settings -> Pages -> Source and select GitHub Actions, then run this workflow again.");
+              process.exit(1);
+            })().catch((e) => {
+              console.error(e);
+              process.exit(1);
+            });
+          '
+
       - name: Setup Pages
         id: pages
-        continue-on-error: true
         uses: actions/configure-pages@v5
 
       - name: Sync public status snapshot
@@ -64,15 +122,7 @@ jobs:
       - name: Build static web panel for GitHub Pages
         run: |
           BASE="${{ steps.pages.outputs.base_path }}"
-          if [ -z "$BASE" ]; then
-            OWNER_LOWER="$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')"
-            REPO_LOWER="$(echo "${{ github.event.repository.name }}" | tr '[:upper:]' '[:lower:]')"
-            if [ "$REPO_LOWER" = "${OWNER_LOWER}.github.io" ]; then
-              VITE_BASE_PATH="/"
-            else
-              VITE_BASE_PATH="/${{ github.event.repository.name }}/"
-            fi
-          elif [ "$BASE" = "/" ]; then
+          if [ -z "$BASE" ] || [ "$BASE" = "/" ]; then
             VITE_BASE_PATH="/"
           else
             VITE_BASE_PATH="${BASE%/}/"
@@ -82,23 +132,10 @@ jobs:
           npm run build
 
       - name: Upload artifact
-        if: steps.pages.outcome == 'success'
         uses: actions/upload-pages-artifact@v3
         with:
           path: ./dist
 
       - name: Deploy to GitHub Pages
-        if: steps.pages.outcome == 'success'
         id: deployment
         uses: actions/deploy-pages@v4
-
-      - name: Fallback instructions if GitHub Pages is not enabled yet
-        if: steps.pages.outcome != 'success'
-        run: |
-          echo "::error::GitHub Pages is not enabled for this repository yet (or the repository is Private on GitHub Free)."
-          echo "Fix in GitHub web UI (takes 10 seconds):"
-          echo "1. Open Repository -> Settings -> General -> Danger Zone and make sure Visibility is Public (GitHub Free does not allow Pages on Private repos)."
-          echo "2. Open Repository -> Settings -> Pages -> Build and deployment -> Source and select 'GitHub Actions'."
-          echo "3. Open Repository -> Settings -> Actions -> General -> Workflow permissions and select 'Read and write permissions'."
-          echo "4. Re-run this workflow."
-          exit 1

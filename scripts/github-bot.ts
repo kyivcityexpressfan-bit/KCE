@@ -68,8 +68,8 @@ function resolveWebAppUrl(): string {
   if (explicit) {
     return explicit;
   }
-  const owner = process.env.GITHUB_REPOSITORY_OWNER?.trim();
-  const repo = process.env.GITHUB_REPO_NAME?.trim();
+  const fullRepo = process.env.GITHUB_REPOSITORY?.trim();
+  const [owner, repo] = fullRepo ? fullRepo.split('/') : ['', ''];
   if (owner && repo) {
     if (repo.toLowerCase() === `${owner.toLowerCase()}.github.io`) {
       return `https://${owner.toLowerCase()}.github.io/`;
@@ -241,18 +241,34 @@ async function callBotApi<T = unknown>(
   payload?: Record<string, unknown>,
   timeoutMs = 20000
 ): Promise<{ ok?: boolean; result?: T; error_code?: number; description?: string }> {
-  const res = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/${method}`, {
-    method: payload ? 'POST' : 'GET',
-    headers: payload ? { 'Content-Type': 'application/json' } : undefined,
-    body: payload ? JSON.stringify(payload) : undefined,
-    signal: AbortSignal.timeout(timeoutMs),
-  });
-  return (await res.json()) as {
-    ok?: boolean;
-    result?: T;
-    error_code?: number;
-    description?: string;
-  };
+  try {
+    const res = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/${method}`, {
+      method: payload ? 'POST' : 'GET',
+      headers: payload ? { 'Content-Type': 'application/json' } : undefined,
+      body: payload ? JSON.stringify(payload) : undefined,
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    const text = await res.text();
+    try {
+      return JSON.parse(text) as {
+        ok?: boolean;
+        result?: T;
+        error_code?: number;
+        description?: string;
+      };
+    } catch {
+      return {
+        ok: false,
+        error_code: res.status,
+        description: `Invalid JSON from Telegram API (HTTP ${res.status})`,
+      };
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      description: err instanceof Error ? err.message : 'Telegram network timeout',
+    };
+  }
 }
 
 async function sendToChannel(text: string): Promise<{ status: 'sent' | 'error'; error?: string }> {
@@ -1343,20 +1359,25 @@ async function main(): Promise<void> {
   let lastScheduleCheckAt = 0;
 
   do {
-    const now = Date.now();
-    if (now - lastChannelCheckAt >= CHANNEL_POLL_INTERVAL_MS) {
-      lastChannelCheckAt = now;
-      await pollPublicChannelWeb();
-    }
-    if (now - lastScheduleCheckAt >= 60000) {
-      lastScheduleCheckAt = now;
-      await checkOnScheduleNotice();
-    }
+    try {
+      const now = Date.now();
+      if (now - lastChannelCheckAt >= CHANNEL_POLL_INTERVAL_MS) {
+        lastChannelCheckAt = now;
+        await pollPublicChannelWeb();
+      }
+      if (now - lastScheduleCheckAt >= 60000) {
+        lastScheduleCheckAt = now;
+        await checkOnScheduleNotice();
+      }
 
-    const remainingMs = RUN_DURATION_MS - (Date.now() - startedAt);
-    const pollTimeoutSec = runOnce ? 1 : Math.max(1, Math.min(15, Math.floor(remainingMs / 1000) - 2));
-    await pollTelegramUpdates(pollTimeoutSec);
-    saveStateFiles();
+      const remainingMs = RUN_DURATION_MS - (Date.now() - startedAt);
+      const pollTimeoutSec = runOnce ? 1 : Math.max(1, Math.min(15, Math.floor(remainingMs / 1000) - 2));
+      await pollTelegramUpdates(pollTimeoutSec);
+      saveStateFiles();
+    } catch (loopErr) {
+      console.error('Loop iteration error:', loopErr instanceof Error ? loopErr.message : loopErr);
+      saveStateFiles();
+    }
 
     if (runOnce) break;
   } while (Date.now() - startedAt < RUN_DURATION_MS - 4000);
