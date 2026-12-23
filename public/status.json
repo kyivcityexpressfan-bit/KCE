@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-15T20:39:29.195Z",
+  "updatedAt": "2026-12-23T13:04:14.874Z",
   "engine": "github-actions",
   "config": {
     "sourceChat": "https://t.me/kyiv_city_express",
@@ -15,7 +15,7 @@
     "onScheduleIntervalHours": 5,
     "onScheduleStartHour": 6,
     "onScheduleEndHour": 22,
-    "lastDelayOrStoppageAt": "2026-12-15T20:29:06+00:00",
+    "lastDelayOrStoppageAt": "2026-12-23T12:56:11.000Z",
     "lastOnScheduleSentAt": null,
     "trainFilter": {
       "mode": "all",
@@ -53,7 +53,7 @@
     {
       "id": "rule-air-threat",
       "name": "Підвищена загроза та зупинка руху",
-      "description": "Перетворює сповіщення про зупинку руху через загрозу на інструкцію з евакуації та запускає таймер зупинки.",
+      "description": "Перетворює сповіщення про зупинку руху через загрозу на різні короткі повідомлення про евакуацію (без копіювання офіційного тексту) та запускає таймер зупинки.",
       "type": "keyword_replace",
       "enabled": true,
       "priority": 2,
@@ -64,14 +64,23 @@
       ],
       "matchMode": "regex",
       "caseSensitive": false,
-      "template": "Евакуація з поїздів через повітряну загрозу!",
+      "template": "🚨 Евакуація з поїздів! Через повітряну загрозу кільцева стала — переходьте в безпечні місця.",
       "respectTrainFilter": false,
-      "stoppageAction": "start"
+      "stoppageAction": "start",
+      "templateVariants": [
+        "🚨 Евакуація з поїздів! Через повітряну загрозу кільцева стала — переходьте в безпечні місця.",
+        "⚠️ Увага, зупинка кільцевої! Висадка пасажирів через загрозу з неба, прямуйте до укриттів.",
+        "🛑 Поїзди кільця поставлено на паузу через небезпеку. Залишайте вагони та бережіть себе!",
+        "⭕️ Стоп на кільці: через повітряну небезпеку просимо вийти з вагонів і йти в укриття.",
+        "🚨 Пауза в русі через загрозу з повітря! Не залишайтесь у поїздах, рушайте в безпечне місце.",
+        "❗️Кільцева стоїть: загроза для міста. Евакуюємося з поїздів, про старт повідомимо окремо.",
+        "🔴 Вимушена зупинка на лінії через тривожну ситуацію. Виходьте з вагонів та тримайтесь укриттів!"
+      ]
     },
     {
       "id": "rule-train-delay",
       "name": "Затримка поїзда за номером рейсу",
-      "description": "Виділяє номер рейсу (Б/А) та час затримки у хвилинах, застосовує фільтр рейсів і форматує сповіщення.",
+      "description": "Виділяє номер рейсу (Б/А) та час затримки у хвилинах (включно з годинами), застосовує фільтр рейсів і чергує короткі шаблони.",
       "type": "train_delay",
       "enabled": true,
       "priority": 3,
@@ -87,12 +96,20 @@
       "caseSensitive": false,
       "template": "⭕️{train} +{minutes} {minutes_word}.",
       "respectTrainFilter": true,
-      "stoppageAction": "none"
+      "stoppageAction": "none",
+      "templateVariants": [
+        "⭕️{train} +{minutes} {minutes_word}.",
+        "⏱ {train} відстає на {minutes} {minutes_word}.",
+        "🔸 {train}: +{minutes} хв від графіка.",
+        "⚠️ Рейс {train} запізнюється на {minutes} {minutes_word}.",
+        "🚆 {train} іде зі зсувом +{minutes} {minutes_word}.",
+        "⏳ {train} — запізнення {minutes} {minutes_word}."
+      ]
     },
     {
       "id": "rule-resumed",
       "name": "Відновлення руху кільцем (Поїхала)",
-      "description": "Рахує час від початку безпекової зупинки та підставляє орієнтовний діапазон затримки у хвилинах.",
+      "description": "Рахує час від початку зупинки, підставляє орієнтовний діапазон затримки та чергує варіанти повідомлень про відправлення.",
       "type": "keyword_replace",
       "enabled": true,
       "priority": 4,
@@ -104,104 +121,22 @@
       ],
       "matchMode": "any",
       "caseSensitive": false,
-      "template": "Поїхала✅️\nЗатримки в межах {delay_min}-{delay_max} хвилин",
+      "template": "✅ Поїхала!\nОрієнтовне відставання: {delay_min}-{delay_max} хв.",
       "respectTrainFilter": false,
-      "stoppageAction": "resume"
+      "stoppageAction": "resume",
+      "templateVariants": [
+        "✅ Поїхала!\nОрієнтовне відставання: {delay_min}-{delay_max} хв.",
+        "🚆 Поїзди знову на лінії!\nЗараз запізнення приблизно {delay_min}-{delay_max} хв.",
+        "🟢 Кільцева рушила!\nНаздоганяємо графік, орієнтовно +{delay_min}-{delay_max} хв.",
+        "✅ Відправлення відновлено!\nОчікувані затримки в межах {delay_min}-{delay_max} хв.",
+        "🚀 Рушаємо далі кільцем!\nПоточний зсув за часом: {delay_min}-{delay_max} хв.",
+        "✅ Знову в дорозі!\nПоки що їдемо із запізненням близько {delay_min}-{delay_max} хв.",
+        "🟢 Старт рейсів по кільцю!\nНакопичений зсув графіка: приблизно {delay_min}-{delay_max} хв."
+      ]
     }
   ],
-  "logs": [
-    {
-      "id": "ca78096c-f3c3-4fbb-af00-494765de03cd",
-      "timestamp": "2026-12-15T20:30:31.841Z",
-      "sourceChat": "@kyiv_city_express (#2237)",
-      "targetChannel": "https://t.me/kyivcityexpress",
-      "inputText": "➡️Б24 Дарниця - Почайна - Святошин курсує зі станції Дарниця із затримкою 37 хв.\n➡️А25 Святошин - Почайна - Дарниця курсує зі станції Святошин із затримкою 31 хв.\n➡️А24 Святошин - Почайна - Дарниця курсує зі станції Воскресенка із затримкою 53 хв.",
-      "outputText": "⭕️Б24 +37 хвилин.\n⭕️А25 +31 хвилина.\n⭕️А24 +53 хвилини.",
-      "action": "forward",
-      "deliveryStatus": "sent",
-      "matchedRuleName": "Затримка поїзда за номером рейсу",
-      "extractedTrain": "Б24, А25, А24",
-      "extractedMinutes": 37,
-      "reason": "Визначено затримки рейсів: Б24 (+37 хв), А25 (+31 хв), А24 (+53 хв)",
-      "transport": "channel_web"
-    },
-    {
-      "id": "67a989c6-8bb4-4c38-bd3e-b7fd7f796f77",
-      "timestamp": "2026-12-15T20:28:25.839Z",
-      "sourceChat": "@kyiv_city_express (#2236)",
-      "targetChannel": "https://t.me/kyivcityexpress",
-      "inputText": "➡️А24 Святошин - Почайна - Дарниця курсує зі станції Воскресенка із затримкою 53 хв.",
-      "outputText": "⭕️А24 +53 хвилини.",
-      "action": "forward",
-      "deliveryStatus": "sent",
-      "matchedRuleName": "Затримка поїзда за номером рейсу",
-      "extractedTrain": "А24",
-      "extractedMinutes": 53,
-      "reason": "Визначено затримку рейсу А24 (+53 хв)",
-      "transport": "channel_web"
-    },
-    {
-      "id": "8f48ae04-047b-4376-bd9c-e1e4c77035b0",
-      "timestamp": "2026-12-15T20:28:25.718Z",
-      "sourceChat": "@kyiv_city_express (#2235)",
-      "targetChannel": "https://t.me/kyivcityexpress",
-      "inputText": "➡️А25 Святошин - Почайна - Дарниця курсує зі станції Святошин із затримкою 31 хв.",
-      "outputText": "⭕️А25 +31 хвилина.",
-      "action": "forward",
-      "deliveryStatus": "sent",
-      "matchedRuleName": "Затримка поїзда за номером рейсу",
-      "extractedTrain": "А25",
-      "extractedMinutes": 31,
-      "reason": "Визначено затримку рейсу А25 (+31 хв)",
-      "transport": "channel_web"
-    },
-    {
-      "id": "40300d95-1534-4ea9-8479-cbd2802f241e",
-      "timestamp": "2026-12-15T20:23:45.754Z",
-      "sourceChat": "@kyiv_city_express (#2234)",
-      "targetChannel": "https://t.me/kyivcityexpress",
-      "inputText": "➡️Б24 Дарниця - Почайна - Святошин курсує зі станції Дарниця із затримкою 37 хв.",
-      "outputText": "⭕️Б24 +37 хвилин.",
-      "action": "forward",
-      "deliveryStatus": "sent",
-      "matchedRuleName": "Затримка поїзда за номером рейсу",
-      "extractedTrain": "Б24",
-      "extractedMinutes": 37,
-      "reason": "Визначено затримку рейсу Б24 (+37 хв)",
-      "transport": "channel_web"
-    },
-    {
-      "id": "d16e886d-ef8e-4f04-9906-d57613d20e9d",
-      "timestamp": "2026-12-15T20:16:58.738Z",
-      "sourceChat": "@kyiv_city_express (#2233)",
-      "targetChannel": "https://t.me/kyivcityexpress",
-      "inputText": "✅️Після безпекових зупинок відновили рух кільцем. Kyiv City Express продовжує рух за маршрутом. \nМаксимально скорочуємо хвилини відставання.",
-      "outputText": "Поїхала✅️\nЗатримки в межах 10-20 хвилин",
-      "action": "forward",
-      "deliveryStatus": "sent",
-      "matchedRuleName": "Відновлення руху кільцем (Поїхала)",
-      "extractedTrain": null,
-      "extractedMinutes": null,
-      "reason": "Час початку зупинки не зафіксовано · використано базовий діапазон 10-20 хв",
-      "transport": "channel_web"
-    },
-    {
-      "id": "f9c73bb0-9f24-4a95-b442-f29481cdb3bc",
-      "timestamp": "2026-12-15T20:12:46.149Z",
-      "sourceChat": "@kyiv_city_express (#2232)",
-      "targetChannel": "https://t.me/kyivcityexpress",
-      "inputText": "✅️Після безпекових зупинок відновили рух кільцем. Kyiv City Express продовжує рух за маршрутом. \nМаксимально скорочуємо хвилини відставання.",
-      "outputText": "Поїхала✅️\nЗатримки в межах 10-20 хвилин",
-      "action": "forward",
-      "deliveryStatus": "sent",
-      "matchedRuleName": "Відновлення руху кільцем (Поїхала)",
-      "extractedTrain": null,
-      "extractedMinutes": null,
-      "reason": "Час початку зупинки не зафіксовано · використано базовий діапазон 10-20 хв",
-      "transport": "channel_web"
-    }
-  ],
+  "logs": [],
   "lastSeenChannelPostIds": {
-    "kyiv_city_express": 2237
+    "kyiv_city_express": 2289
   }
 }

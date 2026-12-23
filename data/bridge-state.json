@@ -1,0 +1,141 @@
+{
+  "config": {
+    "sourceChat": "https://t.me/kyiv_city_express",
+    "sourceLabel": "Особистий чат / t.me/kyiv_city_express",
+    "sourceType": "channel",
+    "targetChannel": "https://t.me/kyivcityexpress",
+    "targetLabel": "Публічний канал @kyivcityexpress",
+    "relayEnabled": true,
+    "deduplicateMinutes": 5,
+    "forwardUnmatched": false,
+    "stoppageStartedAt": null,
+    "onScheduleEnabled": true,
+    "onScheduleIntervalHours": 5,
+    "onScheduleStartHour": 6,
+    "onScheduleEndHour": 22,
+    "lastDelayOrStoppageAt": "2026-12-23T12:56:11.000Z",
+    "lastOnScheduleSentAt": null,
+    "trainFilter": {
+      "mode": "all",
+      "allowedTrains": [
+        "Б10",
+        "Б12",
+        "А10"
+      ],
+      "excludedTrains": [],
+      "allowedDirections": [
+        "Б",
+        "А"
+      ]
+    }
+  },
+  "rules": [
+    {
+      "id": "rule-ignore-noise",
+      "name": "Стоп-слова та службові повідомлення",
+      "description": "Блокує рекламні пости, вітання та повідомлення про рух без змін.",
+      "type": "ignore",
+      "enabled": true,
+      "priority": 1,
+      "keywords": [
+        "графік без змін",
+        "реклама",
+        "підписуйтесь на канал"
+      ],
+      "matchMode": "any",
+      "caseSensitive": false,
+      "template": "",
+      "respectTrainFilter": false,
+      "stoppageAction": "none"
+    },
+    {
+      "id": "rule-air-threat",
+      "name": "Підвищена загроза та зупинка руху",
+      "description": "Перетворює сповіщення про зупинку руху через загрозу на різні короткі повідомлення про евакуацію (без копіювання офіційного тексту) та запускає таймер зупинки.",
+      "type": "keyword_replace",
+      "enabled": true,
+      "priority": 2,
+      "keywords": [
+        "підвищен.{0,24}загроз.*(?:не курсують|тимчасово призупинено|зупинено)",
+        "рух\\s+поїздів.*(?:тимчасово\\s+призупинено|не\\s+курсують|зупинено)",
+        "безпеков(?:их|ої)\\s+зупинок?.*призупинено"
+      ],
+      "matchMode": "regex",
+      "caseSensitive": false,
+      "template": "🚨 Евакуація з поїздів! Через повітряну загрозу кільцева стала — переходьте в безпечні місця.",
+      "respectTrainFilter": false,
+      "stoppageAction": "start",
+      "templateVariants": [
+        "🚨 Евакуація з поїздів! Через повітряну загрозу кільцева стала — переходьте в безпечні місця.",
+        "⚠️ Увага, зупинка кільцевої! Висадка пасажирів через загрозу з неба, прямуйте до укриттів.",
+        "🛑 Поїзди кільця поставлено на паузу через небезпеку. Залишайте вагони та бережіть себе!",
+        "⭕️ Стоп на кільці: через повітряну небезпеку просимо вийти з вагонів і йти в укриття.",
+        "🚨 Пауза в русі через загрозу з повітря! Не залишайтесь у поїздах, рушайте в безпечне місце.",
+        "❗️Кільцева стоїть: загроза для міста. Евакуюємося з поїздів, про старт повідомимо окремо.",
+        "🔴 Вимушена зупинка на лінії через тривожну ситуацію. Виходьте з вагонів та тримайтесь укриттів!"
+      ]
+    },
+    {
+      "id": "rule-train-delay",
+      "name": "Затримка поїзда за номером рейсу",
+      "description": "Виділяє номер рейсу (Б/А) та час затримки у хвилинах (включно з годинами), застосовує фільтр рейсів і чергує короткі шаблони.",
+      "type": "train_delay",
+      "enabled": true,
+      "priority": 3,
+      "keywords": [
+        "затримується",
+        "затримк",
+        "опізнен",
+        "опізню",
+        "відставан",
+        "+"
+      ],
+      "matchMode": "any",
+      "caseSensitive": false,
+      "template": "⭕️{train} +{minutes} {minutes_word}.",
+      "respectTrainFilter": true,
+      "stoppageAction": "none",
+      "templateVariants": [
+        "⭕️{train} +{minutes} {minutes_word}.",
+        "⏱ {train} відстає на {minutes} {minutes_word}.",
+        "🔸 {train}: +{minutes} хв від графіка.",
+        "⚠️ Рейс {train} запізнюється на {minutes} {minutes_word}.",
+        "🚆 {train} іде зі зсувом +{minutes} {minutes_word}.",
+        "⏳ {train} — запізнення {minutes} {minutes_word}."
+      ]
+    },
+    {
+      "id": "rule-resumed",
+      "name": "Відновлення руху кільцем (Поїхала)",
+      "description": "Рахує час від початку зупинки, підставляє орієнтовний діапазон затримки та чергує варіанти повідомлень про відправлення.",
+      "type": "keyword_replace",
+      "enabled": true,
+      "priority": 4,
+      "keywords": [
+        "після безпекових зупинок",
+        "відновили рух кільцем",
+        "продовжує рух за маршрутом",
+        "рух відновлено"
+      ],
+      "matchMode": "any",
+      "caseSensitive": false,
+      "template": "✅ Поїхала!\nОрієнтовне відставання: {delay_min}-{delay_max} хв.",
+      "respectTrainFilter": false,
+      "stoppageAction": "resume",
+      "templateVariants": [
+        "✅ Поїхала!\nОрієнтовне відставання: {delay_min}-{delay_max} хв.",
+        "🚆 Поїзди знову на лінії!\nЗараз запізнення приблизно {delay_min}-{delay_max} хв.",
+        "🟢 Кільцева рушила!\nНаздоганяємо графік, орієнтовно +{delay_min}-{delay_max} хв.",
+        "✅ Відправлення відновлено!\nОчікувані затримки в межах {delay_min}-{delay_max} хв.",
+        "🚀 Рушаємо далі кільцем!\nПоточний зсув за часом: {delay_min}-{delay_max} хв.",
+        "✅ Знову в дорозі!\nПоки що їдемо із запізненням близько {delay_min}-{delay_max} хв.",
+        "🟢 Старт рейсів по кільцю!\nНакопичений зсув графіка: приблизно {delay_min}-{delay_max} хв."
+      ]
+    }
+  ],
+  "logs": [],
+  "lastSeenChannelPostIds": {
+    "kyiv_city_express": 2289
+  },
+  "processedPostKeys": []
+}

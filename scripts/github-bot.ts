@@ -6,7 +6,7 @@ import {
   DEFAULT_CONFIG,
   DEFAULT_RULES,
   KYIV_CITY_EXPRESS_TRAINS,
-  ON_SCHEDULE_MESSAGE,
+  ON_SCHEDULE_VARIANTS,
   evaluateMessage,
   evaluateOnScheduleNotice,
   normalizeTelegramTarget,
@@ -174,10 +174,26 @@ function loadState(): PersistedState {
         ...(newerParsed.config?.trainFilter ?? {}),
       },
     },
-    rules:
+    rules: (
       Array.isArray(newerParsed.rules) && newerParsed.rules.length > 0
         ? newerParsed.rules
-        : fallback.rules,
+        : fallback.rules
+    ).map((rule) => {
+      const def = DEFAULT_RULES.find((d) => d.id === rule.id);
+      if (
+        def &&
+        Array.isArray(def.templateVariants) &&
+        def.templateVariants.length > 0 &&
+        (!Array.isArray(rule.templateVariants) || rule.templateVariants.length === 0)
+      ) {
+        return {
+          ...rule,
+          template: def.template,
+          templateVariants: [...def.templateVariants],
+        };
+      }
+      return rule;
+    }),
     logs: mergedLogs,
     lastSeenChannelPostIds: mergedLastSeen,
     processedPostKeys: mergedKeys,
@@ -599,14 +615,18 @@ async function checkOnScheduleNotice(): Promise<void> {
   if (!evalRes.shouldSend) return;
   if (nowMs - lastScheduleAttemptMs < 15 * 60 * 1000) return;
 
-  if (await isAlreadyPublishedInTarget(ON_SCHEDULE_MESSAGE, (state.config.onScheduleIntervalHours || 5) * 60)) {
-    state.config.lastOnScheduleSentAt = new Date(nowMs).toISOString();
-    markDirty();
-    return;
+  const windowMinutes = (state.config.onScheduleIntervalHours || 5) * 60;
+  for (const variant of ON_SCHEDULE_VARIANTS) {
+    if (await isAlreadyPublishedInTarget(variant, windowMinutes)) {
+      state.config.lastOnScheduleSentAt = new Date(nowMs).toISOString();
+      markDirty();
+      return;
+    }
   }
 
+  const messageText = evalRes.text;
   lastScheduleAttemptMs = nowMs;
-  const result = await sendToChannel(ON_SCHEDULE_MESSAGE);
+  const result = await sendToChannel(messageText);
   const nowIso = new Date(nowMs).toISOString();
 
   if (result.status === 'sent') {
@@ -620,7 +640,7 @@ async function checkOnScheduleNotice(): Promise<void> {
     sourceChat: 'Таймер графіка (5 год без затримок)',
     targetChannel: state.config.targetChannel,
     inputText: `Відсутні затримки протягом ${state.config.onScheduleIntervalHours} год`,
-    outputText: ON_SCHEDULE_MESSAGE,
+    outputText: messageText,
     action: 'forward',
     deliveryStatus: result.status,
     deliveryError: result.error,

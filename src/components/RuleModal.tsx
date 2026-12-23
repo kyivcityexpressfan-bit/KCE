@@ -23,6 +23,9 @@ export function RuleModal({ initialRule, nextPriority, onClose, onSave }: RuleMo
   const [template, setTemplate] = useState(
     initialRule?.template ?? '⭕️{train} +{minutes} {minutes_word}.'
   );
+  const [variantsText, setVariantsText] = useState(
+    initialRule?.templateVariants?.join('\n---\n') ?? ''
+  );
   const [priority, setPriority] = useState(initialRule?.priority ?? nextPriority);
   const [caseSensitive, setCaseSensitive] = useState(initialRule?.caseSensitive ?? false);
   const [respectTrainFilter, setRespectTrainFilter] = useState(
@@ -53,6 +56,14 @@ export function RuleModal({ initialRule, nextPriority, onClose, onSave }: RuleMo
       return;
     }
 
+    const templateVariants =
+      type === 'ignore' || type === 'forward_raw'
+        ? undefined
+        : variantsText
+            .split(/\n\s*---\s*\n/)
+            .map((v) => v.trim())
+            .filter(Boolean);
+
     setSaving(true);
     try {
       await onSave(
@@ -63,6 +74,7 @@ export function RuleModal({ initialRule, nextPriority, onClose, onSave }: RuleMo
           matchMode,
           keywords,
           template: type === 'ignore' ? '' : template,
+          ...(templateVariants && templateVariants.length > 0 ? { templateVariants } : {}),
           priority: Number(priority) || 1,
           caseSensitive,
           respectTrainFilter,
@@ -187,25 +199,39 @@ export function RuleModal({ initialRule, nextPriority, onClose, onSave }: RuleMo
           </div>
 
           {type !== 'ignore' && type !== 'forward_raw' && (
-            <div>
-              <label className="mb-1.5 block text-xs font-medium text-slate-700">
-                Шаблон вихідного повідомлення
-              </label>
-              <textarea
-                rows={3}
-                value={template}
-                onChange={(e) => setTemplate(e.target.value)}
-                placeholder="Евакуація з поїздів через повітряну загрозу"
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
-              />
-              <p className="mt-1 text-xs text-slate-500">
-                Змінні: <code className="text-slate-700">{'{train}'}</code>,{' '}
-                <code className="text-slate-700">{'{minutes}'}</code>,{' '}
-                <code className="text-slate-700">{'{minutes_word}'}</code>,{' '}
-                <code className="text-slate-700">{'{delay_min}'}</code>,{' '}
-                <code className="text-slate-700">{'{delay_max}'}</code>,{' '}
-                <code className="text-slate-700">{'{original}'}</code>
-              </p>
+            <div className="space-y-3">
+              <div>
+                <label className="mb-1.5 block text-xs font-medium text-slate-700">
+                  Основний шаблон вихідного повідомлення
+                </label>
+                <textarea
+                  rows={2}
+                  value={template}
+                  onChange={(e) => setTemplate(e.target.value)}
+                  placeholder="🚨 Евакуація з поїздів! Переходьте в укриття."
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
+                />
+                <p className="mt-1 text-xs text-slate-500">
+                  Змінні: <code className="text-slate-700">{'{train}'}</code>,{' '}
+                  <code className="text-slate-700">{'{minutes}'}</code>,{' '}
+                  <code className="text-slate-700">{'{minutes_word}'}</code>,{' '}
+                  <code className="text-slate-700">{'{delay_min}'}</code>,{' '}
+                  <code className="text-slate-700">{'{delay_max}'}</code>,{' '}
+                  <code className="text-slate-700">{'{original}'}</code>
+                </p>
+              </div>
+              <div>
+                <label className="mb-1.5 block text-xs font-medium text-slate-700">
+                  Варіанти повідомлень для чергування (розділяйте рядком <code className="font-mono text-slate-800">---</code>)
+                </label>
+                <textarea
+                  rows={4}
+                  value={variantsText}
+                  onChange={(e) => setVariantsText(e.target.value)}
+                  placeholder={'Варіант 1\n---\nВаріант 2'}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+                />
+              </div>
             </div>
           )}
 

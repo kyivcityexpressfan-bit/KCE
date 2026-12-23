@@ -14,6 +14,7 @@ export interface FilterRule {
   matchMode: KeywordMatchMode;
   caseSensitive: boolean;
   template: string;
+  templateVariants?: string[];
   respectTrainFilter: boolean;
   stoppageAction?: StoppageAction;
 }
@@ -147,7 +148,7 @@ export const DEFAULT_RULES: FilterRule[] = [
   {
     id: 'rule-air-threat',
     name: 'Підвищена загроза та зупинка руху',
-    description: 'Перетворює сповіщення про зупинку руху через загрозу на інструкцію з евакуації та запускає таймер зупинки.',
+    description: 'Перетворює сповіщення про зупинку руху через загрозу на різні короткі повідомлення про евакуацію (без копіювання офіційного тексту) та запускає таймер зупинки.',
     type: 'keyword_replace',
     enabled: true,
     priority: 2,
@@ -158,14 +159,23 @@ export const DEFAULT_RULES: FilterRule[] = [
     ],
     matchMode: 'regex',
     caseSensitive: false,
-    template: 'Евакуація з поїздів через повітряну загрозу!',
+    template: '🚨 Евакуація з поїздів! Через повітряну загрозу кільцева стала — переходьте в безпечні місця.',
+    templateVariants: [
+      '🚨 Евакуація з поїздів! Через повітряну загрозу кільцева стала — переходьте в безпечні місця.',
+      '⚠️ Увага, зупинка кільцевої! Висадка пасажирів через загрозу з неба, прямуйте до укриттів.',
+      '🛑 Поїзди кільця поставлено на паузу через небезпеку. Залишайте вагони та бережіть себе!',
+      '⭕️ Стоп на кільці: через повітряну небезпеку просимо вийти з вагонів і йти в укриття.',
+      '🚨 Пауза в русі через загрозу з повітря! Не залишайтесь у поїздах, рушайте в безпечне місце.',
+      '❗️Кільцева стоїть: загроза для міста. Евакуюємося з поїздів, про старт повідомимо окремо.',
+      '🔴 Вимушена зупинка на лінії через тривожну ситуацію. Виходьте з вагонів та тримайтесь укриттів!',
+    ],
     respectTrainFilter: false,
     stoppageAction: 'start',
   },
   {
     id: 'rule-train-delay',
     name: 'Затримка поїзда за номером рейсу',
-    description: 'Виділяє номер рейсу (Б/А) та час затримки у хвилинах, застосовує фільтр рейсів і форматує сповіщення.',
+    description: 'Виділяє номер рейсу (Б/А) та час затримки у хвилинах (включно з годинами), застосовує фільтр рейсів і чергує короткі шаблони.',
     type: 'train_delay',
     enabled: true,
     priority: 3,
@@ -173,13 +183,21 @@ export const DEFAULT_RULES: FilterRule[] = [
     matchMode: 'any',
     caseSensitive: false,
     template: '⭕️{train} +{minutes} {minutes_word}.',
+    templateVariants: [
+      '⭕️{train} +{minutes} {minutes_word}.',
+      '⏱ {train} відстає на {minutes} {minutes_word}.',
+      '🔸 {train}: +{minutes} хв від графіка.',
+      '⚠️ Рейс {train} запізнюється на {minutes} {minutes_word}.',
+      '🚆 {train} іде зі зсувом +{minutes} {minutes_word}.',
+      '⏳ {train} — запізнення {minutes} {minutes_word}.',
+    ],
     respectTrainFilter: true,
     stoppageAction: 'none',
   },
   {
     id: 'rule-resumed',
     name: 'Відновлення руху кільцем (Поїхала)',
-    description: 'Рахує час від початку безпекової зупинки та підставляє орієнтовний діапазон затримки у хвилинах.',
+    description: 'Рахує час від початку зупинки, підставляє орієнтовний діапазон затримки та чергує варіанти повідомлень про відправлення.',
     type: 'keyword_replace',
     enabled: true,
     priority: 4,
@@ -191,7 +209,16 @@ export const DEFAULT_RULES: FilterRule[] = [
     ],
     matchMode: 'any',
     caseSensitive: false,
-    template: 'Поїхала✅️\nЗатримки в межах {delay_min}-{delay_max} хвилин',
+    template: '✅ Поїхала!\nОрієнтовне відставання: {delay_min}-{delay_max} хв.',
+    templateVariants: [
+      '✅ Поїхала!\nОрієнтовне відставання: {delay_min}-{delay_max} хв.',
+      '🚆 Поїзди знову на лінії!\nЗараз запізнення приблизно {delay_min}-{delay_max} хв.',
+      '🟢 Кільцева рушила!\nНаздоганяємо графік, орієнтовно +{delay_min}-{delay_max} хв.',
+      '✅ Відправлення відновлено!\nОчікувані затримки в межах {delay_min}-{delay_max} хв.',
+      '🚀 Рушаємо далі кільцем!\nПоточний зсув за часом: {delay_min}-{delay_max} хв.',
+      '✅ Знову в дорозі!\nПоки що їдемо із запізненням близько {delay_min}-{delay_max} хв.',
+      '🟢 Старт рейсів по кільцю!\nНакопичений зсув графіка: приблизно {delay_min}-{delay_max} хв.',
+    ],
     respectTrainFilter: false,
     stoppageAction: 'resume',
   },
@@ -238,24 +265,89 @@ export function extractTrainNumber(text: string): string | null {
 }
 
 export function extractDelayMinutes(text: string): number | null {
-  const patterns = [
-    /затриму(?:є|е|ватиме)ться\s+(?:орієнтовно\s+)?(?:на\s+|до\s+)?~?\s*(\d{1,3})\s*(?:хвилин[уи]?|хв\.?|min)/iu,
-    /затримк(?:а|и|ою|у|і)\s+(?:орієнтовно\s+)?(?:в\s+межах\s+)?(?:на\s+|до\s+)?~?\s*(\d{1,3})\s*(?:хвилин[уи]?|хв\.?|min)/iu,
-    /опізн(?:енн[яію]|ю[єе]ться)\s+(?:орієнтовно\s+)?(?:на\s+|до\s+)?~?\s*(\d{1,3})\s*(?:хвилин[уи]?|хв\.?|min)/iu,
-    /відставанн[яію]\s+(?:від\s+графіка\s+)?(?:орієнтовно\s+)?(?:на\s+|до\s+)?~?\s*(\d{1,3})\s*(?:хвилин[уи]?|хв\.?|min)/iu,
-    /\+\s*(\d{1,3})\s*(?:хвилин[уи]?|хв\.?|min)/iu,
-    /на\s+(\d{1,3})\s*(?:хвилин[уи]?|хв\.?)\s+(?:пізніше|довше)/iu,
-  ];
+  const trigger =
+    '(?:затриму(?:є|е|ватиме)ться|затримк(?:а|и|ою|у|і)|опізн(?:енн[яію]|ю[єе]ться)|відставанн[яію](?:\\s+від\\s+графіка)?)';
+  const filler =
+    '\\s+(?:орієнтовно\\s+|приблизно\\s+|в\\s+межах\\s+|на\\s+|до\\s+|понад\\s+|більше\\s+(?:ніж\\s+)?|близько\\s+|майже\\s+|~\\s*)*';
+  const hourUnit = '(?:(?:годин[аиу]?|год\\.?|г\\.?|hrs?|hours?|h)(?![\\p{L}]))';
+  const minUnit = '(?:(?:хвилин[уиа]?|хв\\.?|mins?|minutes?|m)(?![\\p{L}]))';
+  const joiner = '(?:[\\s,]+(?:і|та|й)?\\s*|\\s*)';
 
-  for (const pattern of patterns) {
+  const normalizeTotal = (hours: number, minutes: number): number | null => {
+    const total = Math.round(hours * 60 + minutes);
+    if (!Number.isNaN(total) && total > 0 && total <= 720) {
+      return total;
+    }
+    return null;
+  };
+
+  // 1. Hours + minutes (e.g. "затримується на 1 годину 20 хвилин", "із затримкою 1 год 20 хв", "+1 год 20 хв")
+  const hoursAndMinutesPatterns = [
+    new RegExp(`${trigger}${filler}(\\d{1,2})\\s*${hourUnit}${joiner}(\\d{1,2})\\s*${minUnit}`, 'iu'),
+    new RegExp(`\\+\\s*~?\\s*(\\d{1,2})\\s*${hourUnit}${joiner}(\\d{1,2})\\s*${minUnit}`, 'iu'),
+    new RegExp(`на\\s+(\\d{1,2})\\s*${hourUnit}${joiner}(\\d{1,2})\\s*${minUnit}\\s+(?:пізніше|довше)`, 'iu'),
+  ];
+  for (const pattern of hoursAndMinutesPatterns) {
     const match = pattern.exec(text);
-    if (match && match[1]) {
-      const value = parseInt(match[1], 10);
-      if (!Number.isNaN(value) && value > 0 && value <= 600) {
-        return value;
-      }
+    if (match && match[1] && match[2]) {
+      const value = normalizeTotal(parseInt(match[1], 10), parseInt(match[2], 10));
+      if (value !== null) return value;
     }
   }
+
+  // 2. Colon format H:MM after delay trigger (e.g. "затримується на 1:20", "із затримкою 1:05", "+1:20")
+  const colonPatterns = [
+    new RegExp(`${trigger}${filler}(\\d{1,2}):([0-5]\\d)(?!\\d)`, 'iu'),
+    /\+\s*~?\s*(\d{1,2}):([0-5]\d)(?!\d)/u,
+  ];
+  for (const pattern of colonPatterns) {
+    const match = pattern.exec(text);
+    if (match && match[1] && match[2]) {
+      const value = normalizeTotal(parseInt(match[1], 10), parseInt(match[2], 10));
+      if (value !== null) return value;
+    }
+  }
+
+  // 3. Fractional / spoken Ukrainian half-hour forms (e.g. "затримується на півтори години", "на півгодини")
+  const spokenPatterns: Array<{ pattern: RegExp; minutes: number }> = [
+    { pattern: new RegExp(`${trigger}${filler}півтори\\s+години`, 'iu'), minutes: 90 },
+    { pattern: new RegExp(`${trigger}${filler}пів\\s*години`, 'iu'), minutes: 30 },
+  ];
+  for (const item of spokenPatterns) {
+    if (item.pattern.test(text)) {
+      return item.minutes;
+    }
+  }
+
+  // 4. Hours only, including decimals (e.g. "затримується на 1 годину", "затримується на 1,5 години", "+2 год")
+  const hoursOnlyPatterns = [
+    new RegExp(`${trigger}${filler}(\\d{1,2}(?:[.,]\\d{1,2})?)\\s*${hourUnit}`, 'iu'),
+    new RegExp(`\\+\\s*~?\\s*(\\d{1,2}(?:[.,]\\d{1,2})?)\\s*${hourUnit}`, 'iu'),
+    new RegExp(`на\\s+(\\d{1,2}(?:[.,]\\d{1,2})?)\\s*${hourUnit}\\s+(?:пізніше|довше)`, 'iu'),
+  ];
+  for (const pattern of hoursOnlyPatterns) {
+    const match = pattern.exec(text);
+    if (match && match[1]) {
+      const hours = parseFloat(match[1].replace(',', '.'));
+      const value = normalizeTotal(hours, 0);
+      if (value !== null) return value;
+    }
+  }
+
+  // 5. Minutes only (e.g. "із затримкою 10 хв", "затримується на 15 хвилин", "+10 хв")
+  const minutesPatterns = [
+    new RegExp(`${trigger}${filler}(\\d{1,3})\\s*${minUnit}`, 'iu'),
+    new RegExp(`\\+\\s*~?\\s*(\\d{1,3})\\s*${minUnit}`, 'iu'),
+    new RegExp(`на\\s+(\\d{1,3})\\s*${minUnit}\\s+(?:пізніше|довше)`, 'iu'),
+  ];
+  for (const pattern of minutesPatterns) {
+    const match = pattern.exec(text);
+    if (match && match[1]) {
+      const value = normalizeTotal(0, parseInt(match[1], 10));
+      if (value !== null) return value;
+    }
+  }
+
   return null;
 }
 
@@ -398,6 +490,32 @@ export function calculateStoppageDelayRange(
   return { elapsedMinutes, delayMin, delayMax };
 }
 
+function stableHash(str: string): number {
+  let hash = 2166136261;
+  for (let i = 0; i < str.length; i += 1) {
+    hash ^= str.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return hash >>> 0;
+}
+
+export function pickTemplateVariant(
+  rule: Pick<FilterRule, 'template' | 'templateVariants'>,
+  seed: string,
+  fallbackTemplate: string
+): string {
+  const variants = Array.isArray(rule.templateVariants)
+    ? rule.templateVariants.map((v) => v.trim()).filter(Boolean)
+    : [];
+  const pool =
+    variants.length > 0
+      ? variants
+      : [rule.template || fallbackTemplate].map((v) => v.trim()).filter(Boolean);
+  if (pool.length === 0) return fallbackTemplate;
+  if (pool.length === 1) return pool[0];
+  return pool[stableHash(seed) % pool.length];
+}
+
 function formatTemplate(
   template: string,
   params: {
@@ -463,6 +581,10 @@ export function evaluateMessage(
     .filter((r) => r.enabled)
     .sort((a, b) => a.priority - b.priority);
 
+  const kyiv = getKyivTimeParts(nowMs);
+  const dayKey = `${kyiv.year}-${kyiv.month}-${kyiv.day}`;
+  const hourBucket = Math.floor(kyiv.hour / 2);
+
   for (const rule of sortedRules) {
     if (rule.type === 'ignore') {
       if (matchesRuleKeywords(text, rule)) {
@@ -518,16 +640,21 @@ export function evaluateMessage(
         }
       }
 
-      const outputLines = activeDelays.map((item) =>
-        formatTemplate(rule.template || '⭕️{train} +{minutes} {minutes_word}.', {
+      const outputLines = activeDelays.map((item) => {
+        const chosenTemplate = pickTemplateVariant(
+          rule,
+          `delay:${dayKey}:${item.train}:${item.minutes}`,
+          '⭕️{train} +{minutes} {minutes_word}.'
+        );
+        return formatTemplate(chosenTemplate, {
           train: item.train,
           minutes: item.minutes,
           delayMin: stoppageStats.delayMin,
           delayMax: stoppageStats.delayMax,
           stoppageMinutes: stoppageStats.elapsedMinutes,
           original: text,
-        })
-      );
+        });
+      });
 
       const trainSummary = activeDelays.map((d) => d.train).join(', ');
       const firstMinutes = activeDelays[0].minutes;
@@ -575,7 +702,16 @@ export function evaluateMessage(
       }
 
       const stoppageAction: StoppageAction = rule.stoppageAction ?? 'none';
-      const template = rule.type === 'forward_raw' ? '{original}' : rule.template;
+      const variantSeed =
+        stoppageAction === 'start'
+          ? `stop:${dayKey}:${hourBucket}`
+          : stoppageAction === 'resume'
+            ? `resume:${dayKey}:${hourBucket}:${stoppageStats.delayMin}-${stoppageStats.delayMax}`
+            : `rule:${rule.id}:${dayKey}:${hourBucket}:${text.slice(0, 60)}`;
+      const template =
+        rule.type === 'forward_raw'
+          ? '{original}'
+          : pickTemplateVariant(rule, variantSeed, rule.template);
       const outputText = formatTemplate(template, {
         train: extractedTrain,
         minutes: extractedMinutes,
@@ -659,6 +795,19 @@ export function evaluateMessage(
 
 export const ON_SCHEDULE_MESSAGE = 'Кільцева за розкладом✅️';
 
+export const ON_SCHEDULE_VARIANTS: readonly string[] = [
+  'Кільцева за розкладом✅️',
+  '✅ На кільці все спокійно — поїзди йдуть вчасно!',
+  '🟢 Кільцева тримає графік, запізнень не фіксуємо.',
+  '✅ По кільцю без збоїв — усі рейси за часом!',
+];
+
+export function pickOnScheduleMessage(nowMs = Date.now()): string {
+  const kyiv = getKyivTimeParts(nowMs);
+  const seed = `on-schedule:${kyiv.year}-${kyiv.month}-${kyiv.day}:${Math.floor(kyiv.hour / 5)}`;
+  return ON_SCHEDULE_VARIANTS[stableHash(seed) % ON_SCHEDULE_VARIANTS.length];
+}
+
 export function getKyivTimeParts(nowMs = Date.now()): {
   year: number;
   month: number;
@@ -723,6 +872,7 @@ export function evaluateOnScheduleNotice(
 
   const kyiv = getKyivTimeParts(nowMs);
   const inActiveWindow = kyiv.hour >= startHour && kyiv.hour < endHour;
+  const scheduleText = pickOnScheduleMessage(nowMs);
 
   if (!config.relayEnabled || !config.onScheduleEnabled || config.stoppageStartedAt || !inActiveWindow) {
     return {
@@ -731,7 +881,7 @@ export function evaluateOnScheduleNotice(
       quietMinutes: 0,
       remainingMinutes: intervalHours * 60,
       nextEligibleAt: null,
-      text: ON_SCHEDULE_MESSAGE,
+      text: scheduleText,
     };
   }
 
@@ -757,6 +907,6 @@ export function evaluateOnScheduleNotice(
     quietMinutes: Math.floor(elapsedMs / 60000),
     remainingMinutes: Math.ceil(remainingMs / 60000),
     nextEligibleAt: new Date(nextEligibleMs).toISOString(),
-    text: ON_SCHEDULE_MESSAGE,
+    text: scheduleText,
   };
 }

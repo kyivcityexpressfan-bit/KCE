@@ -11,7 +11,7 @@ import {
   DEFAULT_CONFIG,
   DEFAULT_RULES,
   KYIV_CITY_EXPRESS_TRAINS,
-  ON_SCHEDULE_MESSAGE,
+  ON_SCHEDULE_VARIANTS,
   evaluateMessage,
   evaluateOnScheduleNotice,
   normalizeTelegramTarget,
@@ -40,42 +40,57 @@ const MAX_POST_KEYS = 300;
 const dedupeMap = new Map<string, number>();
 
 function migrateLegacyBuiltInRules(rules: FilterRule[]): FilterRule[] {
-  const defaultAirRule = DEFAULT_RULES.find((r) => r.id === 'rule-air-threat');
-  const defaultDelayRule = DEFAULT_RULES.find((r) => r.id === 'rule-train-delay');
+  const defaultMap = new Map(DEFAULT_RULES.map((r) => [r.id, r]));
 
   return rules.map((rule) => {
+    let nextRule = rule;
+    const def = defaultMap.get(rule.id);
+
     if (
       rule.id === 'rule-air-threat' &&
-      defaultAirRule &&
+      def &&
       rule.matchMode === 'all' &&
       rule.keywords.length === 2 &&
       rule.keywords.includes('підвищену загрозу') &&
       rule.keywords.includes('поїзди не курсують')
     ) {
-      return {
-        ...rule,
-        keywords: [...defaultAirRule.keywords],
-        matchMode: defaultAirRule.matchMode,
+      nextRule = {
+        ...nextRule,
+        keywords: [...def.keywords],
+        matchMode: def.matchMode,
         template:
-          rule.template === 'Евакуація з поїздів через повітряну загрозу'
-            ? defaultAirRule.template
-            : rule.template,
+          nextRule.template === 'Евакуація з поїздів через повітряну загрозу'
+            ? def.template
+            : nextRule.template,
       };
     }
 
     if (
       rule.id === 'rule-train-delay' &&
-      defaultDelayRule &&
+      def &&
       rule.keywords.includes('затримка') &&
       !rule.keywords.includes('затримк')
     ) {
-      return {
-        ...rule,
-        keywords: [...defaultDelayRule.keywords],
+      nextRule = {
+        ...nextRule,
+        keywords: [...def.keywords],
       };
     }
 
-    return rule;
+    if (
+      def &&
+      Array.isArray(def.templateVariants) &&
+      def.templateVariants.length > 0 &&
+      (!Array.isArray(nextRule.templateVariants) || nextRule.templateVariants.length === 0)
+    ) {
+      nextRule = {
+        ...nextRule,
+        template: def.template,
+        templateVariants: [...def.templateVariants],
+      };
+    }
+
+    return nextRule;
   });
 }
 
@@ -2003,19 +2018,23 @@ async function checkOnScheduleNotice(): Promise<void> {
     return;
   }
 
-  if (await isRecentlyPublishedInTarget(ON_SCHEDULE_MESSAGE, (state.config.onScheduleIntervalHours || 5) * 60)) {
-    state.config.lastOnScheduleSentAt = new Date(nowMs).toISOString();
-    persistState();
-    return;
+  const windowMinutes = (state.config.onScheduleIntervalHours || 5) * 60;
+  for (const variant of ON_SCHEDULE_VARIANTS) {
+    if (await isRecentlyPublishedInTarget(variant, windowMinutes)) {
+      state.config.lastOnScheduleSentAt = new Date(nowMs).toISOString();
+      persistState();
+      return;
+    }
   }
 
+  const messageText = evalRes.text;
   lastScheduleAttemptMs = nowMs;
-  const result = await dispatchToTargetChannel(state.config.targetChannel, ON_SCHEDULE_MESSAGE);
+  const result = await dispatchToTargetChannel(state.config.targetChannel, messageText);
   const nowIso = new Date(nowMs).toISOString();
 
   if (result.status === 'sent') {
     state.config.lastOnScheduleSentAt = nowIso;
-    markDelivered(ON_SCHEDULE_MESSAGE);
+    markDelivered(messageText);
   }
 
   appendLog({
@@ -2024,7 +2043,7 @@ async function checkOnScheduleNotice(): Promise<void> {
     sourceChat: 'Таймер графіка (5 год без затримок)',
     targetChannel: state.config.targetChannel,
     inputText: `Відсутні затримки протягом ${state.config.onScheduleIntervalHours} год (${String(state.config.onScheduleStartHour).padStart(2, '0')}:00–${String(state.config.onScheduleEndHour).padStart(2, '0')}:00 Київ)`,
-    outputText: ON_SCHEDULE_MESSAGE,
+    outputText: messageText,
     action: 'forward',
     deliveryStatus: result.status,
     deliveryError: result.error,
@@ -2144,6 +2163,14 @@ function validateRuleInput(body: Record<string, unknown>, existing?: FilterRule)
       ? (body.stoppageAction as FilterRule['stoppageAction'])
       : existing?.stoppageAction ?? 'none';
 
+  const templateVariants = Array.isArray(body.templateVariants)
+    ? body.templateVariants
+        .filter((v): v is string => typeof v === 'string')
+        .map((v) => v.trim().slice(0, 1000))
+        .filter(Boolean)
+        .slice(0, 20)
+    : existing?.templateVariants;
+
   return {
     id: existing?.id ?? `rule-${crypto.randomUUID().slice(0, 8)}`,
     name,
@@ -2155,6 +2182,7 @@ function validateRuleInput(body: Record<string, unknown>, existing?: FilterRule)
     matchMode: rawMode as FilterRule['matchMode'],
     caseSensitive: typeof body.caseSensitive === 'boolean' ? body.caseSensitive : existing?.caseSensitive ?? false,
     template,
+    ...(templateVariants && templateVariants.length > 0 ? { templateVariants } : {}),
     respectTrainFilter:
       typeof body.respectTrainFilter === 'boolean'
         ? body.respectTrainFilter
@@ -2208,15 +2236,50 @@ function extractTrain(text) {
 }
 
 function extractMinutes(text) {
-  const patterns = [
-    /затриму(?:є|е|ватиме)ться\\s+(?:орієнтовно\\s+)?(?:на\\s+|до\\s+)?~?\\s*(\\d{1,3})\\s*(?:хвилин[уи]?|хв\\.?)/iu,
-    /затримк(?:а|и|ою|у|і)\\s+(?:орієнтовно\\s+)?(?:в\\s+межах\\s+)?(?:на\\s+|до\\s+)?~?\\s*(\\d{1,3})\\s*(?:хвилин[уи]?|хв\\.?)/iu,
-    /опізн(?:енн[яію]|ю[єе]ться)\\s+(?:орієнтовно\\s+)?(?:на\\s+|до\\s+)?~?\\s*(\\d{1,3})\\s*(?:хвилин[уи]?|хв\\.?)/iu,
-    /\\+\\s*(\\d{1,3})\\s*(?:хвилин[уи]?|хв\\.?)/iu,
-  ];
-  for (const p of patterns) {
+  const trigger = '(?:затриму(?:є|е|ватиме)ться|затримк(?:а|и|ою|у|і)|опізн(?:енн[яію]|ю[єе]ться)|відставанн[яію](?:\\\\s+від\\\\s+графіка)?)';
+  const filler = '\\\\s+(?:орієнтовно\\\\s+|приблизно\\\\s+|в\\\\s+межах\\\\s+|на\\\\s+|до\\\\s+|понад\\\\s+|більше\\\\s+(?:ніж\\\\s+)?|близько\\\\s+|майже\\\\s+|~\\\\s*)*';
+  const hourUnit = '(?:(?:годин[аиу]?|год\\\\.?|г\\\\.?|hrs?|hours?|h)(?![\\\\p{L}]))';
+  const minUnit = '(?:(?:хвилин[уиа]?|хв\\\\.?|mins?|minutes?|m)(?![\\\\p{L}]))';
+  const joiner = '(?:[\\\\s,]+(?:і|та|й)?\\\\s*|\\\\s*)';
+  const toTotal = (h, m) => {
+    const t = Math.round(h * 60 + m);
+    return !Number.isNaN(t) && t > 0 && t <= 720 ? t : null;
+  };
+  for (const p of [
+    new RegExp(trigger + filler + '(\\\\d{1,2})\\\\s*' + hourUnit + joiner + '(\\\\d{1,2})\\\\s*' + minUnit, 'iu'),
+    new RegExp('\\\\+\\\\s*~?\\\\s*(\\\\d{1,2})\\\\s*' + hourUnit + joiner + '(\\\\d{1,2})\\\\s*' + minUnit, 'iu'),
+    new RegExp('на\\\\s+(\\\\d{1,2})\\\\s*' + hourUnit + joiner + '(\\\\d{1,2})\\\\s*' + minUnit + '\\\\s+(?:пізніше|довше)', 'iu'),
+    new RegExp(trigger + filler + '(\\\\d{1,2}):([0-5]\\\\d)(?!\\\\d)', 'iu'),
+    /\\+\\s*~?\\s*(\\d{1,2}):([0-5]\\d)(?!\\d)/u,
+  ]) {
     const m = p.exec(text);
-    if (m) return parseInt(m[1], 10);
+    if (m) {
+      const v = toTotal(parseInt(m[1], 10), parseInt(m[2], 10));
+      if (v !== null) return v;
+    }
+  }
+  if (new RegExp(trigger + filler + 'півтори\\\\s+години', 'iu').test(text)) return 90;
+  if (new RegExp(trigger + filler + 'пів\\\\s*години', 'iu').test(text)) return 30;
+  for (const p of [
+    new RegExp(trigger + filler + '(\\\\d{1,2}(?:[.,]\\\\d{1,2})?)\\\\s*' + hourUnit, 'iu'),
+    new RegExp('\\\\+\\\\s*~?\\\\s*(\\\\d{1,2}(?:[.,]\\\\d{1,2})?)\\\\s*' + hourUnit, 'iu'),
+  ]) {
+    const m = p.exec(text);
+    if (m) {
+      const v = toTotal(parseFloat(m[1].replace(',', '.')), 0);
+      if (v !== null) return v;
+    }
+  }
+  for (const p of [
+    new RegExp(trigger + filler + '(\\\\d{1,3})\\\\s*' + minUnit, 'iu'),
+    new RegExp('\\\\+\\\\s*~?\\\\s*(\\\\d{1,3})\\\\s*' + minUnit, 'iu'),
+    new RegExp('на\\\\s+(\\\\d{1,3})\\\\s*' + minUnit + '\\\\s+(?:пізніше|довше)', 'iu'),
+  ]) {
+    const m = p.exec(text);
+    if (m) {
+      const v = toTotal(0, parseInt(m[1], 10));
+      if (v !== null) return v;
+    }
   }
   return null;
 }
@@ -2255,9 +2318,27 @@ function matchesKeywords(text, rule) {
     : kws.some((k) => hay.includes(rule.caseSensitive ? k : k.toLowerCase()));
 }
 
+function pickVariant(rule, seed, fallback) {
+  const list = Array.isArray(rule.templateVariants)
+    ? rule.templateVariants.map((v) => v.trim()).filter(Boolean)
+    : [];
+  const pool = list.length > 0 ? list : [rule.template || fallback].filter(Boolean);
+  if (pool.length === 0) return fallback;
+  if (pool.length === 1) return pool[0];
+  let h = 2166136261;
+  for (let i = 0; i < seed.length; i += 1) {
+    h ^= seed.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return pool[(h >>> 0) % pool.length];
+}
+
 function evaluate(text, eventMs = Date.now()) {
   const range = calcDelayRange();
   const sorted = [...BRIDGE_CONFIG.rules].filter((r) => r.enabled).sort((a, b) => a.priority - b.priority);
+  const d = new Date(eventMs);
+  const dayKey = d.toISOString().slice(0, 10);
+  const hourBucket = Math.floor(d.getUTCHours() / 2);
 
   for (const rule of sorted) {
     if (rule.type === 'ignore' && matchesKeywords(text, rule)) return null;
@@ -2272,8 +2353,9 @@ function evaluate(text, eventMs = Date.now()) {
           const allowed = new Set(BRIDGE_CONFIG.trainFilter.allowedTrains.map(normalizeTrain));
           if (!allowed.has(train)) continue;
         }
+        const tpl = pickVariant(rule, 'delay:' + dayKey + ':' + train + ':' + minutes, '⭕️{train} +{minutes} {minutes_word}.');
         outs.push(
-          (rule.template || '⭕️{train} +{minutes} {minutes_word}.')
+          tpl
             .replace(/\\{train\\}/g, train)
             .replace(/\\{minutes\\}/g, String(minutes))
             .replace(/\\{minutes_word\\}/g, minutesWord(minutes))
@@ -2286,7 +2368,14 @@ function evaluate(text, eventMs = Date.now()) {
       }
     }
     if (rule.type === 'keyword_replace' && matchesKeywords(text, rule)) {
-      const out = rule.template
+      const seed =
+        rule.stoppageAction === 'start'
+          ? 'stop:' + dayKey + ':' + hourBucket
+          : rule.stoppageAction === 'resume'
+            ? 'resume:' + dayKey + ':' + hourBucket + ':' + range.min + '-' + range.max
+            : 'rule:' + rule.id + ':' + dayKey + ':' + hourBucket + ':' + text.slice(0, 60);
+      const tpl = pickVariant(rule, seed, rule.template);
+      const out = tpl
         .replace(/\\{delay_min\\}/g, String(range.min))
         .replace(/\\{delay_max\\}/g, String(range.max))
         .replace(/\\{stoppage_minutes\\}/g, range.elapsed !== null ? String(range.elapsed) : '—')
